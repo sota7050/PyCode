@@ -13,7 +13,8 @@ body { display: flex; justify-content: center; align-items: center; }
 <canvas id="canvas" tabindex="0" width="400" height="300"></canvas>
 
 <script type="text/plain" id="runner">
-import ast, asyncio, inspect, json, math, os, sys, time, traceback, types
+import ast, asyncio, inspect, json, math, os, platform, sys, time, traceback, types
+import pyodide
 
 def enter_project(folder):
     # プログラムがあるフォルダーを「今いる場所」にする
@@ -565,10 +566,39 @@ def _prepare(source):
     ast.fix_missing_locations(tree)
     return compile(tree, "main.py", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
 
-async def run_user(source, filename="main.py", has_folder=False):
+def _versions():
+    parts = ["Python " + platform.python_version(), "Pyodide " + pyodide.__version__]
+    try:
+        import pygame
+        parts.append("pygame-ce " + pygame.version.ver)
+    except ImportError:
+        pass
+    return " / ".join(parts)
+
+def _start_message(options, filename):
+    if not options.get("start"):
+        return
+    title = "▶ 実行を開始します"
+    if options.get("showName"):
+        title += "： " + str(options.get("name") or filename)
+    if options.get("time"):
+        title += time.strftime("（%H:%M:%S）")
+    print(title)
+    if options.get("versions"):
+        print(_versions())
+
+async def run_user(source, filename="main.py", has_folder=False, options="{}"):
     global _stop, _next, _ticked, _last
     module = previous = None
     _stop = False
+    options = json.loads(options)
+    started = time.perf_counter()
+
+    def finished(word):
+        spent = ""
+        if options.get("endTime"):
+            spent = "（実行時間 %.1f秒）" % (time.perf_counter() - started)
+        print("--- " + word + "しました" + spent + " ---")
     sys.modules["motion"]._reset()
     _next = _last = 0.0
     _ticked = False
@@ -584,14 +614,17 @@ async def run_user(source, filename="main.py", has_folder=False):
         env.update(__frame=__frame, __file__=os.path.abspath(filename))
         previous = sys.modules.get("__main__")
         sys.modules["__main__"] = module
-        result = eval(_prepare(source), env)
+        code = _prepare(source)
+        _start_message(options, filename)
+        started = time.perf_counter()
+        result = eval(code, env)
         if inspect.isawaitable(result):
             await result
-        print("--- 終了しました ---")
+        finished("終了")
     except _Stop:
-        print("--- 停止しました ---")
+        finished("停止")
     except SystemExit:
-        print("--- 終了しました ---")
+        finished("終了")
     except FileNotFoundError:
         print(traceback.format_exc())
         if not has_folder:
@@ -790,7 +823,7 @@ async function start() {
     const complete = space.get("complete");
     window.completeCode = (source, base, prefix) => complete(source, base, prefix);
     window.stopCode = () => stopUser();
-    window.runCode = async (source, project) => {
+    window.runCode = async (source, project, options) => {
       $("canvas").focus();
       window.motionData = null;
       let folder = "", timer = 0;
@@ -804,7 +837,8 @@ async function start() {
           timer = setInterval(() => { try { sync(false); } catch (e) { log(String(e)); } }, 2000);
         }
         await py.loadPackagesFromImports(source, { messageCallback: () => {} }).catch(() => {});
-        await runUser(source, project ? project.script.split("/").pop() : "main.py", !!project);
+        await runUser(source, project ? project.script.split("/").pop() : "main.py", !!project,
+                      JSON.stringify(options || {}));
       } catch (e) {
         log(String(e));
       } finally {

@@ -9,12 +9,14 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
     @Published var running = false
     @Published var fullScreen = false
     @Published var showPanel = false
+    @Published var hasScreen = false    // pygameの画面を出しているか
     @Published var output = ""
 
     // 作り直した回数。変わると、画面の部品も入れかわる
     @Published var generation = 0
 
     private(set) var webView: WKWebView
+    var settings = AppSettings()
     private var runNumber = 0
     private var stopRequested = false
     private let haptics = Haptics()
@@ -76,8 +78,19 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         showPanel = true
     }
 
-    func run(_ source: String, project: [String: Any]? = nil) {
-        output = ""
+    // 開始・終了のお知らせに使う設定
+    private func messageOptions(name: String) -> [String: Any] {
+        ["name": name, "start": settings.startMessage, "versions": settings.startVersions,
+         "showName": settings.startName, "time": settings.startTime, "endTime": settings.endTime]
+    }
+
+    func run(_ source: String, name: String, project: [String: Any]? = nil) {
+        if settings.clearOnRun {
+            output = ""
+        } else if !output.isEmpty {
+            output += "\n"
+        }
+        hasScreen = false
         showPanel = true
         running = true
         runNumber += 1
@@ -89,18 +102,19 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         // 終わるのを待たずに始める(終わると "done" が届く)
         var folder: Any = NSNull()
         if let project { folder = project }
-        script("window.runCode(source, project); return null;",
-               ["source": source, "project": folder])
+        script("window.runCode(source, project, options); return null;",
+               ["source": source, "project": folder, "options": messageOptions(name: name)])
     }
 
     func stop() {
         stopRequested = true
         haptics.stop()
         script("window.stopCode(); return null;")
-        // 重い計算の途中などで返事がないときは、1.5秒後に強制的に止める
+        // 重い計算の途中などで返事がないときは、少し待ってから強制的に止める
         let number = runNumber
+        let delay = UInt64(max(settings.stopDelay, 1)) * 1_000_000_000
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: delay)
             guard let self, self.running, self.runNumber == number else { return }
             self.forceStop()
         }
@@ -108,7 +122,8 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
 
     // 傾きの情報を、1秒に約60回、実行する部分へ送る
     private func startMotion(lockRotation: Bool) {
-        motion.start(lockRotation: lockRotation)
+        motion.start(lockRotation: lockRotation && settings.lockRotation,
+                     keepAwake: settings.keepAwake)
         if motionLoop != nil { return }
         motionSending = false
         motionLoop = Task { @MainActor [weak self] in
@@ -149,6 +164,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         failed = false
         running = false
         fullScreen = false
+        hasScreen = false
         webView = Runner.makeWebView()
         setUpWebView()
         generation += 1
@@ -196,6 +212,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
             output = String((output + value).suffix(20000))
         case "screen":
             showPanel = true
+            hasScreen = true
             fullScreen = value == "full"
         case "files":
             if let list = try? JSONDecoder().decode([[String]].self, from: Data(value.utf8)) {
@@ -205,9 +222,14 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
             guard let steps = try? JSONDecoder().decode([[Double]].self, from: Data(value.utf8)) else { break }
             if steps.isEmpty {
                 haptics.stop()
-            } else if !stopRequested {
+            } else if !stopRequested && settings.vibration {
+                // 設定の「振動の強さ」をかける
+                let power = Double(settings.vibrationPower) / 100
+                let adjusted = steps.map { step in
+                    step.count == 4 ? [step[0], step[1], min(step[2] * power, 1), step[3]] : step
+                }
                 do {
-                    try haptics.play(steps)
+                    try haptics.play(adjusted)
                 } catch {
                     note("振動できませんでした: " + error.localizedDescription)
                 }
@@ -218,6 +240,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
             stopMotion()
             running = false
             fullScreen = false
+            if !settings.keepScreen { hasScreen = false }
         default:
             break
         }
@@ -230,6 +253,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         ready = false
         running = false
         fullScreen = false
+        hasScreen = false
         output += "実行する部分が止まったため、読み込み直します。\n"
         load()
     }

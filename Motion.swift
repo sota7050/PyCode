@@ -19,14 +19,14 @@ final class Motion {
 
     var supported: Bool { manager.isDeviceMotionAvailable }
 
-    func start(lockRotation: Bool) {
+    func start(lockRotation: Bool, keepAwake: Bool) {
         guard supported else { return }
         if !manager.isDeviceMotionActive {
             manager.deviceMotionUpdateInterval = 1.0 / 60.0
             manager.startDeviceMotionUpdates()
         }
-        // 傾けて遊ぶ間は、画面が暗くならないようにする
-        UIApplication.shared.isIdleTimerDisabled = true
+        // 傾けて遊ぶ間は、画面が暗くならないようにする(設定で変えられる)
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
         if lockRotation { lockCurrentOrientation() } else { unlockOrientation() }
     }
 

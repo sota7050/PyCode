@@ -26,7 +26,7 @@ struct ContentView: View {
             settings.color("bg").ignoresSafeArea()
             if runner.fullScreen {
                 // 上下の余白も暗くする
-                Color.black.opacity(0.6).ignoresSafeArea()
+                Color.black.opacity(Double(settings.dim) / 100).ignoresSafeArea()
             }
             GeometryReader { proxy in
                 workspace(size: proxy.size)
@@ -59,19 +59,31 @@ struct ContentView: View {
         let typing = size.width < 500 && size.height < 500
         let panelShown = runner.showPanel && !typing
         let bodyHeight = max(size.height - top, 1)
-        let panelWidth = landscape ? size.width / 2 : size.width
-        let panelHeight = landscape ? bodyHeight : bodyHeight / 2
+        let ratio = CGFloat(model.settings.panelPercent) / 100
+        let panelWidth = landscape ? size.width * ratio : size.width
+        let panelHeight = landscape ? bodyHeight : bodyHeight * ratio
         let panelX = landscape ? size.width - panelWidth : 0
         let panelY = landscape ? top : top + bodyHeight - panelHeight
         let canvasHeight = panelHeight * 0.65
+        // pygameの画面がないときは、黒い場所を出さずに、文字の出る場所だけにする
+        let screenShown = runner.hasScreen
+        let consoleHeight: CGFloat = screenShown ? panelHeight - canvasHeight
+            : (landscape ? panelHeight : min(max(panelHeight * 0.4, 110), panelHeight))
+        let shownHeight: CGFloat = screenShown || landscape ? panelHeight : consoleHeight
+        let shownY: CGFloat = landscape ? top : top + bodyHeight - shownHeight
+        let consoleY: CGFloat = shownY + shownHeight - consoleHeight
         let editorWidth = panelShown && landscape ? size.width - panelWidth : size.width
-        let editorHeight = panelShown && !landscape ? bodyHeight - panelHeight : bodyHeight
+        let editorHeight = panelShown && !landscape ? bodyHeight - shownHeight : bodyHeight
 
+        // ゲーム画面の大きさは、出していないときも同じにしておく
         let panelFrame = CGRect(x: panelX, y: panelY, width: panelWidth, height: canvasHeight)
         let fullFrame = CGRect(origin: .zero, size: size)
         let webFrame = runner.fullScreen ? fullFrame : panelFrame
         // 隠すときは、画面の外へ動かす
-        let hiddenShift: CGFloat = panelShown || runner.fullScreen ? 0 : size.width * 2
+        let webShown = runner.fullScreen || (panelShown && screenShown)
+        let hiddenShift: CGFloat = webShown ? 0 : size.width * 2
+        let stopLeft = model.settings.stopCorner.hasSuffix("Left")
+        let stopBottom = model.settings.stopCorner.hasPrefix("bottom")
 
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
@@ -86,18 +98,17 @@ struct ContentView: View {
 
             if panelShown {
                 console
-                    .frame(width: panelWidth, height: panelHeight - canvasHeight)
-                    .position(x: panelX + panelWidth / 2,
-                              y: panelY + canvasHeight + (panelHeight - canvasHeight) / 2)
+                    .frame(width: panelWidth, height: consoleHeight)
+                    .position(x: panelX + panelWidth / 2, y: consoleY + consoleHeight / 2)
                 model.settings.color("fg").opacity(0.18)
                     .frame(width: landscape ? 1 : panelWidth, height: landscape ? panelHeight : 1)
                     .position(x: landscape ? panelX : panelWidth / 2,
-                              y: landscape ? panelY + panelHeight / 2 : panelY)
+                              y: landscape ? panelY + panelHeight / 2 : shownY)
             }
 
             if runner.fullScreen {
                 // 後ろのボタンを押せないようにする
-                Color.black.opacity(0.6)
+                Color.black.opacity(Double(model.settings.dim) / 100)
             }
 
             RunnerView(runner: runner, generation: runner.generation)
@@ -112,7 +123,8 @@ struct ContentView: View {
                         .frame(width: 48, height: 48)
                         .background(Circle().fill(Color.black.opacity(0.6)))
                 }
-                .position(x: size.width - 32, y: 32)
+                .position(x: stopLeft ? 32 : size.width - 32,
+                          y: stopBottom ? size.height - 32 : 32)
             }
         }
         .onAppear { runner.setLayout(panel: panelFrame.size, app: size) }
@@ -253,7 +265,7 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(runner.output)
-                            .font(.system(size: 14, design: .monospaced))
+                            .font(.system(size: CGFloat(model.settings.consoleSize), design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Color.clear.frame(height: 1).id("end")
@@ -328,11 +340,21 @@ struct SettingsView: View {
                     Toggle("実行するときに元のファイルへ保存する", isOn: $model.settings.saveOnRun)
                     Toggle("入力中も元のファイルへ自動で保存する", isOn: $model.settings.autofile)
                 }
+                messageSection
+                screenSection
                 Section("エディタ") {
                     Picker("文字の大きさ", selection: $model.settings.size) {
-                        ForEach([12, 14, 16, 18, 20, 22, 24], id: \.self) { Text("\($0)").tag($0) }
+                        ForEach([10, 12, 14, 16, 18, 20, 22, 24], id: \.self) { Text("\($0)").tag($0) }
                     }
+                    Picker("字下げの空白の数", selection: $model.settings.indentWidth) {
+                        ForEach([2, 4, 8], id: \.self) { Text("\($0)個").tag($0) }
+                    }
+                    Toggle("行番号を表示する", isOn: $model.settings.lineNumbers)
+                    Toggle("折り返した行も字下げをそろえる", isOn: $model.settings.wrapIndent)
                     Toggle("かっこ・引用符を自動で閉じる", isOn: $model.settings.pair)
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Toggle("キーボードの上に記号ボタンを出す", isOn: $model.settings.keyBar)
+                    }
                 }
                 Section("入力補完") {
                     Toggle("入力補完を使う", isOn: $model.settings.complete)
@@ -340,6 +362,12 @@ struct SettingsView: View {
                         ForEach([1, 2, 3, 4, 5], id: \.self) { Text("\($0)文字目").tag($0) }
                     }
                     Toggle("「.」の直後にも候補を出す", isOn: $model.settings.dot)
+                }
+                deviceSection
+                Section {
+                    Button("すべての設定を初めの状態に戻す", role: .destructive) {
+                        model.settings = AppSettings()
+                    }
                 }
             }
             .navigationTitle("設定")
@@ -349,6 +377,59 @@ struct SettingsView: View {
                     Button("完了") { dismiss() }
                 }
             }
+        }
+    }
+
+    private var messageSection: some View {
+        Section("開始・終了のお知らせ") {
+            Toggle("実行を始めたことを表示する", isOn: $model.settings.startMessage)
+            if model.settings.startMessage {
+                Toggle("Pythonなどの版を表示する", isOn: $model.settings.startVersions)
+                Toggle("ファイル名を表示する", isOn: $model.settings.startName)
+                Toggle("始めた時刻を表示する", isOn: $model.settings.startTime)
+            }
+            Toggle("終わったときに実行時間を表示する", isOn: $model.settings.endTime)
+        }
+    }
+
+    private var screenSection: some View {
+        Section("実行画面") {
+            Toggle("実行するたびに、前の文字を消す", isOn: $model.settings.clearOnRun)
+            Picker("出力の文字の大きさ", selection: $model.settings.consoleSize) {
+                ForEach([10, 12, 14, 16, 18, 20], id: \.self) { Text("\($0)").tag($0) }
+            }
+            Picker("実行画面の広さ", selection: $model.settings.panelPercent) {
+                Text("せまい").tag(40)
+                Text("ふつう").tag(50)
+                Text("広い").tag(60)
+            }
+            Toggle("終了後もゲーム画面を残す", isOn: $model.settings.keepScreen)
+            Picker("大きいゲーム画面の後ろの暗さ", selection: $model.settings.dim) {
+                Text("うすい").tag(30)
+                Text("ふつう").tag(60)
+                Text("こい").tag(85)
+                Text("真っ黒").tag(100)
+            }
+            Picker("大きい画面の停止ボタンの場所", selection: $model.settings.stopCorner) {
+                Text("右上").tag("topRight")
+                Text("左上").tag("topLeft")
+                Text("右下").tag("bottomRight")
+                Text("左下").tag("bottomLeft")
+            }
+            Picker("止まらないとき、強制停止までの時間", selection: $model.settings.stopDelay) {
+                ForEach([2, 3, 5, 10], id: \.self) { Text("\($0)秒").tag($0) }
+            }
+        }
+    }
+
+    private var deviceSection: some View {
+        Section("振動と傾き") {
+            Toggle("振動を使う", isOn: $model.settings.vibration)
+            Picker("振動の強さ", selection: $model.settings.vibrationPower) {
+                ForEach([25, 50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
+            }
+            Toggle("傾きを使う間、画面の向きを固定する", isOn: $model.settings.lockRotation)
+            Toggle("傾きを使う間、画面を暗くしない", isOn: $model.settings.keepAwake)
         }
     }
 

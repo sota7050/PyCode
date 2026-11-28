@@ -326,12 +326,12 @@ final class KeyBar: UIInputView {
         let row = UIStackView()
         row.spacing = 6
         for (title, value) in KeyBar.keys {
-            let button = make(title: title) { [weak self] in self?.onPress?(value) }
+            let button = make(title: title, fontSize: 15) { [weak self] in self?.onPress?(value) }
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
             row.addArrangedSubview(button)
         }
         // キーボードを閉じるボタンは、いつも右はしに出す
-        let close = make(title: "閉じる") { [weak self] in self?.onPress?("close") }
+        let close = make(title: "閉じる", fontSize: 13) { [weak self] in self?.onPress?("close") }
         for view in [scroll, row, close] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)
         addSubview(scroll)
@@ -340,7 +340,7 @@ final class KeyBar: UIInputView {
             close.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -6),
             close.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             close.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            close.widthAnchor.constraint(equalToConstant: 58),
+            close.widthAnchor.constraint(equalToConstant: 62),
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: 4),
@@ -355,11 +355,19 @@ final class KeyBar: UIInputView {
 
     required init?(coder: NSCoder) { fatalError("使いません") }
 
-    private func make(title: String, action: @escaping () -> Void) -> UIButton {
+    private func make(title: String, fontSize: CGFloat, action: @escaping () -> Void) -> UIButton {
         var style = UIButton.Configuration.gray()
         style.title = title
         style.baseForegroundColor = .label
-        style.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+        let side: CGFloat = fontSize < 15 ? 2 : 8
+        style.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: side, bottom: 0, trailing: side)
+        // 2行にならないように、文字の大きさを決めて1行にする
+        style.titleLineBreakMode = .byClipping
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = UIFont.systemFont(ofSize: fontSize)
+            return attributes
+        }
         return UIButton(configuration: style, primaryAction: UIAction { _ in action() })
     }
 }
@@ -393,7 +401,8 @@ enum Syntax {
         return closed ? "" : String(quote)
     }
 
-    static func highlight(_ storage: NSTextStorage, settings: AppSettings, font: UIFont, python: Bool) {
+    static func highlight(_ storage: NSTextStorage, settings: AppSettings, font: UIFont, python: Bool,
+                          maxIndent: CGFloat) {
         let source = storage.string
         let text = source as NSString
         let all = NSRange(location: 0, length: text.length)
@@ -403,6 +412,9 @@ enum Syntax {
         storage.beginEditing()
         storage.setAttributes([.font: font, .foregroundColor: settings.uiColor("fg"),
                                .paragraphStyle: paragraph], range: all)
+        if settings.wrapIndent {
+            indentWrappedLines(storage, text: text, font: font, base: paragraph, maxIndent: maxIndent)
+        }
         // 非常に長いファイルは、軽くするために色分けしない
         if python && text.length <= 100_000 {
             var colors: [String: UIColor] = [:]
@@ -445,6 +457,37 @@ enum Syntax {
         }
         storage.endEditing()
     }
+
+    // 長い行が折り返したとき、続きの部分も、その行の字下げの位置から始める
+    private static func indentWrappedLines(_ storage: NSTextStorage, text: NSString, font: UIFont,
+                                           base: NSParagraphStyle, maxIndent: CGFloat) {
+        let space = (" " as NSString).size(withAttributes: [.font: font]).width
+        var styles: [Int: NSParagraphStyle] = [:]   // 同じ字下げの形は使い回す
+        var start = 0
+        while start < text.length {
+            let line = text.lineRange(for: NSRange(location: start, length: 0))
+            var columns = 0
+            var i = line.location
+            while i < NSMaxRange(line) {
+                let c = text.character(at: i)
+                if c == 32 { columns += 1 }
+                else if c == 9 { columns = (columns / 4 + 1) * 4 }
+                else { break }
+                i += 1
+            }
+            if columns > 0 {
+                var style = styles[columns]
+                if style == nil, let copy = base.mutableCopy() as? NSMutableParagraphStyle {
+                    // 字下げがとても深いときは、読めるはばを残す
+                    copy.headIndent = Swift.min(CGFloat(columns) * space, maxIndent)
+                    style = copy
+                    styles[columns] = style
+                }
+                if let style { storage.addAttribute(.paragraphStyle, value: style, range: line) }
+            }
+            start = NSMaxRange(line)
+        }
+    }
 }
 
 // MARK: - SwiftUIに組みこむ
@@ -485,6 +528,7 @@ struct CodeEditor: UIViewRepresentable {
         private var isPython = true
         private var applying = false   // プログラムから内容を変えている間は true
         private var typed = false
+        private var keyBar: KeyBar?
         private var shownAt = 0         // 候補を出したときのカーソルの位置
         private var positions: [String: (NSRange, CGPoint)] = [:]
         private var matches: [NSRange] = []
@@ -502,7 +546,7 @@ struct CodeEditor: UIViewRepresentable {
             if UIDevice.current.userInterfaceIdiom == .phone {
                 let bar = KeyBar()
                 bar.onPress = { [weak self] value in self?.barKey(value) }
-                view.inputAccessoryView = bar
+                keyBar = bar
             }
         }
 
@@ -547,7 +591,13 @@ struct CodeEditor: UIViewRepresentable {
             view.tintColor = settings.uiColor("func")
             view.keyboardAppearance = settings.isDark ? .dark : .light
             let narrow = UIDevice.current.userInterfaceIdiom == .phone
-            view.gutterWidth = CGFloat(settings.size) * (narrow ? 2.5 : 3)
+            view.gutterWidth = settings.lineNumbers ? CGFloat(settings.size) * (narrow ? 2.5 : 3) : 8
+            view.gutter.isHidden = !settings.lineNumbers
+            let accessory: UIView? = settings.keyBar ? keyBar : nil
+            if view.inputAccessoryView !== accessory {
+                view.inputAccessoryView = accessory
+                if view.isFirstResponder { view.reloadInputViews() }
+            }
             view.textContainerInset = UIEdgeInsets(top: 8, left: view.gutterWidth, bottom: 8, right: 8)
             view.gutter.numberColor = settings.uiColor("fg").withAlphaComponent(0.4)
             view.gutter.numberFont = UIFont.monospacedSystemFont(ofSize: CGFloat(settings.size) - 2, weight: .regular)
@@ -571,7 +621,9 @@ struct CodeEditor: UIViewRepresentable {
 
         private func restyleText(_ view: CodeTextView) {
             let selection = view.selectedRange
-            Syntax.highlight(view.textStorage, settings: settings, font: font, python: isPython)
+            let textWidth = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
+            Syntax.highlight(view.textStorage, settings: settings, font: font, python: isPython,
+                             maxIndent: Swift.max((textWidth - view.gutterWidth) * 0.6, 120))
             // 見つかった場所に色を付ける(今の場所は濃くする)
             let length = view.textStorage.length
             for (i, range) in matches.enumerated() where NSMaxRange(range) <= length {
@@ -780,8 +832,11 @@ struct CodeEditor: UIViewRepresentable {
             let line = previousBreak.location == NSNotFound
                 ? before : (before as NSString).substring(from: previousBreak.location + 1)
 
+            let width = settings.indentWidth
+            let unit = String(repeating: " ", count: width)
+
             if input == "\t" {
-                replace(range, with: "    ", cursor: start + 4)
+                replace(range, with: unit, cursor: start + width)
                 return false
             }
 
@@ -789,10 +844,10 @@ struct CodeEditor: UIViewRepresentable {
                 var indent = String(line.prefix { $0 == " " })
                 let open = before.last.map { String($0) } ?? ""
                 if settings.pair && ["(", "[", "{"].contains(open) && pairs[open] == next {
-                    let first = "\n" + indent + "    "
+                    let first = "\n" + indent + unit
                     replace(range, with: first + "\n" + indent, cursor: start + (first as NSString).length)
                 } else {
-                    if line.trimmingCharacters(in: .whitespaces).hasSuffix(":") { indent += "    " }
+                    if line.trimmingCharacters(in: .whitespaces).hasSuffix(":") { indent += unit }
                     replace(range, with: "\n" + indent, cursor: start + 1 + (indent as NSString).length)
                 }
                 return false
@@ -808,7 +863,7 @@ struct CodeEditor: UIViewRepresentable {
                 let head = text.substring(to: end)
                 let headLine = head.components(separatedBy: "\n").last ?? ""
                 if !headLine.isEmpty && headLine.allSatisfy({ $0 == " " }) {
-                    let count = (headLine.count - 1) % 4 + 1
+                    let count = (headLine.count - 1) % width + 1
                     replace(NSRange(location: end - count, length: count), with: "", cursor: end - count)
                     return false
                 }

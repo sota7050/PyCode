@@ -44,6 +44,30 @@ struct AppSettings: Codable, Equatable {
     var complete = true
     var min = 1
     var dot = true
+    // 開始・終了のお知らせ
+    var startMessage = true
+    var startVersions = true
+    var startName = true
+    var startTime = false
+    var endTime = false
+    // 実行画面
+    var clearOnRun = true
+    var consoleSize = 14
+    var panelPercent = 50
+    var keepScreen = false
+    var dim = 60
+    var stopCorner = "topRight"
+    var stopDelay = 2
+    // エディタ
+    var wrapIndent = true
+    var lineNumbers = true
+    var indentWidth = 4
+    var keyBar = true
+    // 振動と傾き
+    var vibration = true
+    var vibrationPower = 100
+    var lockRotation = true
+    var keepAwake = true
 
     init() {}
 
@@ -59,6 +83,26 @@ struct AppSettings: Codable, Equatable {
         complete = (try? c.decode(Bool.self, forKey: .complete)) ?? complete
         min = (try? c.decode(Int.self, forKey: .min)) ?? min
         dot = (try? c.decode(Bool.self, forKey: .dot)) ?? dot
+        startMessage = (try? c.decode(Bool.self, forKey: .startMessage)) ?? startMessage
+        startVersions = (try? c.decode(Bool.self, forKey: .startVersions)) ?? startVersions
+        startName = (try? c.decode(Bool.self, forKey: .startName)) ?? startName
+        startTime = (try? c.decode(Bool.self, forKey: .startTime)) ?? startTime
+        endTime = (try? c.decode(Bool.self, forKey: .endTime)) ?? endTime
+        clearOnRun = (try? c.decode(Bool.self, forKey: .clearOnRun)) ?? clearOnRun
+        consoleSize = (try? c.decode(Int.self, forKey: .consoleSize)) ?? consoleSize
+        panelPercent = (try? c.decode(Int.self, forKey: .panelPercent)) ?? panelPercent
+        keepScreen = (try? c.decode(Bool.self, forKey: .keepScreen)) ?? keepScreen
+        dim = (try? c.decode(Int.self, forKey: .dim)) ?? dim
+        stopCorner = (try? c.decode(String.self, forKey: .stopCorner)) ?? stopCorner
+        stopDelay = (try? c.decode(Int.self, forKey: .stopDelay)) ?? stopDelay
+        wrapIndent = (try? c.decode(Bool.self, forKey: .wrapIndent)) ?? wrapIndent
+        lineNumbers = (try? c.decode(Bool.self, forKey: .lineNumbers)) ?? lineNumbers
+        indentWidth = (try? c.decode(Int.self, forKey: .indentWidth)) ?? indentWidth
+        keyBar = (try? c.decode(Bool.self, forKey: .keyBar)) ?? keyBar
+        vibration = (try? c.decode(Bool.self, forKey: .vibration)) ?? vibration
+        vibrationPower = (try? c.decode(Int.self, forKey: .vibrationPower)) ?? vibrationPower
+        lockRotation = (try? c.decode(Bool.self, forKey: .lockRotation)) ?? lockRotation
+        keepAwake = (try? c.decode(Bool.self, forKey: .keepAwake)) ?? keepAwake
     }
 
     func hex(_ key: String) -> String {
@@ -157,7 +201,10 @@ final class AppModel: ObservableObject {
     @Published var activeKey = ""
     @Published var textVersion = 0   // 外から内容を変えたときに増やす
     @Published var settings = AppSettings() {
-        didSet { saveSettings() }
+        didSet {
+            runner.settings = settings
+            saveSettings()
+        }
     }
 
     let runner = Runner()
@@ -194,6 +241,7 @@ final class AppModel: ObservableObject {
             tabs = [tab]
             activeKey = tab.key
         }
+        runner.settings = settings
     }
 
     func chooseFolder() {
@@ -446,7 +494,7 @@ final class AppModel: ObservableObject {
                 }
             }
             runner.onFiles = { [weak self] changes in self?.writeBack(changes) }
-            runner.run(tab.text, project: project?.message)
+            runner.run(tab.text, name: tab.name, project: project?.message)
             if let problem { runner.note("作業フォルダーを使えません: " + problem) }
         }
     }
