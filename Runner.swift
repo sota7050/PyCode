@@ -16,6 +16,11 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
 
     private(set) var webView: WKWebView
     private var runNumber = 0
+    private var stopRequested = false
+    private let haptics = Haptics()
+    private let motion = Motion()
+    private var motionLoop: Task<Void, Never>?
+    private var motionSending = false
     private var panelSize = CGSize(width: 400, height: 400)
     private var appSize = CGSize(width: 1180, height: 776)
 
@@ -76,6 +81,9 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         showPanel = true
         running = true
         runNumber += 1
+        stopRequested = false
+        haptics.stop()
+        stopMotion()
         sendLayout()
         webView.becomeFirstResponder()
         // 終わるのを待たずに始める(終わると "done" が届く)
@@ -86,6 +94,8 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
     }
 
     func stop() {
+        stopRequested = true
+        haptics.stop()
         script("window.stopCode(); return null;")
         // 重い計算の途中などで返事がないときは、1.5秒後に強制的に止める
         let number = runNumber
@@ -96,8 +106,39 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         }
     }
 
+    // 傾きの情報を、1秒に約60回、実行する部分へ送る
+    private func startMotion(lockRotation: Bool) {
+        motion.start(lockRotation: lockRotation)
+        if motionLoop != nil { return }
+        motionSending = false
+        motionLoop = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.sendMotion()
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+        }
+    }
+
+    private func sendMotion() {
+        // 前の分が届くまでは送らない(重い計算中にたまらないように)
+        guard !motionSending, let values = motion.values() else { return }
+        motionSending = true
+        webView.callAsyncJavaScript("window.motionData = values; return null;",
+                                    arguments: ["values": values], in: nil, in: .page) { [weak self] _ in
+            self?.motionSending = false
+        }
+    }
+
+    private func stopMotion() {
+        motionLoop?.cancel()
+        motionLoop = nil
+        motion.stop()
+    }
+
     // 実行する部分(Web画面)を捨てて、新しく作り直す
     private func forceStop() {
+        haptics.stop()
+        stopMotion()
         let old = webView
         old.configuration.userContentController.removeScriptMessageHandler(forName: "runner")
         old.uiDelegate = nil
@@ -138,6 +179,14 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         switch type {
         case "loaded":
             sendLayout()
+            script("window.hapticsSupported = haptics; window.motionSupported = motion;",
+                   ["haptics": Haptics.supported, "motion": motion.supported])
+        case "motion":
+            if value == "stop" {
+                stopMotion()
+            } else if !stopRequested && running {
+                startMotion(lockRotation: value == "lock")
+            }
         case "ready":
             ready = true
         case "failed":
@@ -152,7 +201,21 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
             if let list = try? JSONDecoder().decode([[String]].self, from: Data(value.utf8)) {
                 onFiles?(list)
             }
+        case "haptic":
+            guard let steps = try? JSONDecoder().decode([[Double]].self, from: Data(value.utf8)) else { break }
+            if steps.isEmpty {
+                haptics.stop()
+            } else if !stopRequested {
+                do {
+                    try haptics.play(steps)
+                } catch {
+                    note("振動できませんでした: " + error.localizedDescription)
+                }
+            }
         case "done":
+            // 停止ボタンで止めたときは、振動も止める
+            if stopRequested { haptics.stop() }
+            stopMotion()
             running = false
             fullScreen = false
         default:
@@ -162,6 +225,8 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
 
     // 重すぎてWeb部分が止まったときは、読み込み直す
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        haptics.stop()
+        stopMotion()
         ready = false
         running = false
         fullScreen = false

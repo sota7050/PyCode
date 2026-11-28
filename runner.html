@@ -13,7 +13,7 @@ body { display: flex; justify-content: center; align-items: center; }
 <canvas id="canvas" tabindex="0" width="400" height="300"></canvas>
 
 <script type="text/plain" id="runner">
-import ast, asyncio, inspect, os, sys, time, traceback, types
+import ast, asyncio, inspect, json, math, os, sys, time, traceback, types
 
 def enter_project(folder):
     # プログラムがあるフォルダーを「今いる場所」にする
@@ -234,6 +234,144 @@ def _install(pygame):
     pygame.time.Clock = _Clock
     pygame._editor_ready = True
 
+def _make_haptics():
+    # 自分で作ったバイブ用のモジュール(import haptics で使う)
+    module = types.ModuleType("haptics", "iPhoneを振動させるモジュール")
+    state = {"told": False}
+
+    def number(name, value, low, high):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"{name} には数を指定してください")
+        if not low <= value <= high:
+            raise ValueError(f"{name} は {low}～{high} の数にしてください(指定された値: {value})")
+        return float(value)
+
+    def is_supported():
+        """この端末が振動できるなら True"""
+        import js
+        return bool(getattr(js.window, "hapticsSupported", False))
+
+    def send(steps):
+        import js
+        if steps and not is_supported():
+            if not state["told"]:
+                state["told"] = True
+                print("(この端末はバイブに対応していないので、振動しません)")
+            return
+        js.sendHaptic(json.dumps(steps))
+
+    def event(start, seconds, strength, sharpness):
+        return [number("始める時刻", start, 0, 60), number("seconds(長さ)", seconds, 0, 30),
+                number("strength(強さ)", strength, 0, 1), number("sharpness(するどさ)", sharpness, 0, 1)]
+
+    def vibrate(seconds=0.4, strength=1.0, sharpness=0.5):
+        """seconds秒のあいだ振動する。strength(強さ)と sharpness(するどさ)は 0～1"""
+        step = event(0, seconds, strength, sharpness)
+        send([step] if step[1] > 0 else [])
+
+    def tap(strength=1.0, sharpness=0.5):
+        """「トン」と1回だけ短く振動する"""
+        send([event(0, 0, strength, sharpness)])
+
+    def pattern(steps):
+        """(始める時刻, 長さ, 強さ, するどさ) を並べて、まとめて振動する。長さ0は「トン」。するどさは省略できる"""
+        result = []
+        for step in steps:
+            values = tuple(step)
+            if len(values) not in (3, 4):
+                raise ValueError("pattern の1つ分は (始める時刻, 長さ, 強さ) か "
+                                 "(始める時刻, 長さ, 強さ, するどさ) にしてください")
+            result.append(event(*values) if len(values) == 4 else event(*values, 0.5))
+        if len(result) > 200:
+            raise ValueError("pattern に入れられるのは200個までです")
+        send(result)
+
+    def stop():
+        """振動をすぐに止める"""
+        send([])
+
+    for function in (is_supported, vibrate, tap, pattern, stop):
+        setattr(module, function.__name__, function)
+    sys.modules["haptics"] = module
+
+_make_haptics()
+
+def _make_motion():
+    # 自分で作った、傾きやゆれを調べるモジュール(import motion で使う)
+    module = types.ModuleType("motion", "端末の傾きやゆれを調べるモジュール")
+    state = {"started": False, "told": False}
+
+    def is_supported():
+        """この端末で傾きを調べられるなら True"""
+        import js
+        return bool(getattr(js.window, "motionSupported", False))
+
+    def start(lock_rotation=True):
+        """傾きを調べ始める。lock_rotation=True なら、その間は画面の向きを固定する"""
+        import js
+        state["started"] = True
+        if not is_supported():
+            if not state["told"]:
+                state["told"] = True
+                print("(この端末では傾きを調べられません)")
+            return
+        js.sendMotion("lock" if lock_rotation else "free")
+
+    def stop():
+        """傾きを調べるのをやめる"""
+        import js
+        state["started"] = False
+        js.window.motionData = None
+        js.sendMotion("stop")
+
+    def values():
+        import js
+        if not state["started"]:
+            start()
+        data = getattr(js.window, "motionData", None)
+        # まだ届いていないときは None(JavaScript の null も含める)
+        return [float(v) for v in data] if data else None
+
+    def is_ready():
+        """傾きの情報が届いていれば True(調べ始めた直後は False)"""
+        return values() is not None
+
+    def gravity():
+        """重力の向き (x, y, z)。xは画面の右、yは画面の下、zは画面の奥がプラス。大きさは約1.0"""
+        data = values()
+        return (0.0, 0.0, 0.0) if data is None else tuple(data[0:3])
+
+    def force():
+        """重力にゆれを足した (x, y, z)。画面の中の物が引っぱられる向きと強さ"""
+        data = values()
+        return (0.0, 0.0, 0.0) if data is None else tuple(data[i] + data[i + 3] for i in range(3))
+
+    def shake():
+        """ゆれの強さ。止まっていると約0。大きく振るほど大きい"""
+        data = values()
+        return 0.0 if data is None else sum(v * v for v in data[3:6]) ** 0.5
+
+    def tilt():
+        """傾きの角度(度) (左右, 上下)。右が下がると左右がプラス、画面の下側が下がると上下がプラス"""
+        x, y, z = gravity()
+        return (math.degrees(math.atan2(x, math.hypot(y, z))),
+                math.degrees(math.atan2(y, math.hypot(x, z))))
+
+    def rotation():
+        """回転の速さ(度/秒) (x, y, z)。軸は端末本体が基準(縦向きで xは右、yは上、zは手前)"""
+        data = values()
+        return (0.0, 0.0, 0.0) if data is None else tuple(data[6:9])
+
+    def reset():
+        state.update(started=False, told=False)
+
+    for function in (is_supported, start, stop, is_ready, gravity, force, shake, tilt, rotation):
+        setattr(module, function.__name__, function)
+    module._reset = reset
+    sys.modules["motion"] = module
+
+_make_motion()
+
 async def __frame(shown=False):
     # 画面の更新とタッチの処理をする時間をブラウザに渡す
     # 計算だけのくり返しが遅くならないように、必要なときだけ渡す
@@ -431,6 +569,7 @@ async def run_user(source, filename="main.py", has_folder=False):
     global _stop, _next, _ticked, _last
     module = previous = None
     _stop = False
+    sys.modules["motion"]._reset()
     _next = _last = 0.0
     _ticked = False
     try:
@@ -477,7 +616,7 @@ def stop_user():
 <script type="text/plain" id="completer">
 import builtins, importlib, keyword, json, re
 
-_MODULES = {"pygame", "math", "random", "time", "sys", "os", "asyncio", "json",
+_MODULES = {"haptics", "motion", "pygame", "math", "random", "time", "sys", "os", "asyncio", "json",
             "datetime", "collections", "itertools", "re", "string", "copy"}
 
 def complete(source, base, prefix):
@@ -546,6 +685,8 @@ function log(text) {
 let layout = { panelW: 400, panelH: 400, appW: 1180, appH: 776 };
 let game = { w: 400, h: 300 }, full = false;
 window.setLayout = (panelW, panelH, appW, appH) => { layout = { panelW, panelH, appW, appH }; fitCanvas(); };
+window.sendHaptic = value => send("haptic", value);
+window.sendMotion = value => send("motion", value);
 window.appWidth = () => layout.appW;
 window.appHeight = () => layout.appH;
 // 指定の大きさで表示する。画面からはみ出すときだけ、比率を保って縮める
@@ -651,6 +792,7 @@ async function start() {
     window.stopCode = () => stopUser();
     window.runCode = async (source, project) => {
       $("canvas").focus();
+      window.motionData = null;
       let folder = "", timer = 0;
       try {
         if (project) {

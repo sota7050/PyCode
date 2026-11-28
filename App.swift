@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct PyEditorApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
 
     var body: some Scene {
@@ -46,27 +47,36 @@ struct ContentView: View {
 
     // 画面全体の配置。ゲーム画面(WebView)は消さずに、場所と大きさだけを変える
     private func workspace(size: CGSize) -> some View {
-        let top: CGFloat = 97  // ボタン52 + タブ44 + 線1
-        let landscape = size.width >= size.height
+        let compact = size.width < 760          // iPhoneなどのせまい画面
+        let short = size.height < 500           // 低い画面(iPhoneの横向き、キーボード表示中)
+        let tiny = size.height < 260            // とても低いときは、タブを隠す
+        let toolbarHeight: CGFloat = short ? 44 : 52
+        let tabHeight: CGFloat = tiny ? 0 : (short ? 40 : 44)
+        let top = toolbarHeight + tabHeight + 1
+        // はばがせまいときは、キーボードで低くなっても横向きの配置にしない
+        let landscape = size.width >= size.height && size.width >= 500
+        // iPhoneを縦で使っていてキーボードが出ている間は、実行画面を一時的に隠して広く使う
+        let typing = size.width < 500 && size.height < 500
+        let panelShown = runner.showPanel && !typing
         let bodyHeight = max(size.height - top, 1)
         let panelWidth = landscape ? size.width / 2 : size.width
         let panelHeight = landscape ? bodyHeight : bodyHeight / 2
         let panelX = landscape ? size.width - panelWidth : 0
         let panelY = landscape ? top : top + bodyHeight - panelHeight
         let canvasHeight = panelHeight * 0.65
-        let editorWidth = runner.showPanel && landscape ? size.width - panelWidth : size.width
-        let editorHeight = runner.showPanel && !landscape ? bodyHeight - panelHeight : bodyHeight
+        let editorWidth = panelShown && landscape ? size.width - panelWidth : size.width
+        let editorHeight = panelShown && !landscape ? bodyHeight - panelHeight : bodyHeight
 
         let panelFrame = CGRect(x: panelX, y: panelY, width: panelWidth, height: canvasHeight)
         let fullFrame = CGRect(origin: .zero, size: size)
         let webFrame = runner.fullScreen ? fullFrame : panelFrame
         // 隠すときは、画面の外へ動かす
-        let hiddenShift: CGFloat = runner.showPanel || runner.fullScreen ? 0 : size.width * 2
+        let hiddenShift: CGFloat = panelShown || runner.fullScreen ? 0 : size.width * 2
 
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                toolbar.frame(height: 52)
-                TabBar(model: model).frame(height: 44)
+                toolbar(compact: compact, typing: typing).frame(height: toolbarHeight)
+                TabBar(model: model).frame(height: tabHeight).clipped()
                 model.settings.color("fg").opacity(0.18).frame(height: 1)
                 EditorArea(model: model)
                     .frame(width: editorWidth, height: editorHeight)
@@ -74,7 +84,7 @@ struct ContentView: View {
             }
             .background(model.settings.color("bg"))
 
-            if runner.showPanel {
+            if panelShown {
                 console
                     .frame(width: panelWidth, height: panelHeight - canvasHeight)
                     .position(x: panelX + panelWidth / 2,
@@ -112,15 +122,27 @@ struct ContentView: View {
         }
     }
 
-    private var toolbar: some View {
-        let isPython = model.current.isPython
-        return ZStack {
-            VStack(spacing: 0) {
-                Text(model.current.name).font(.headline).lineLimit(1)
-                Text(statusText).font(.caption2)
-                    .foregroundColor(model.settings.color("comment"))
-            }
-            .padding(.horizontal, 272)
+    @ViewBuilder
+    private func toolbar(compact: Bool, typing: Bool) -> some View {
+        if compact {
+            compactToolbar(typing: typing)
+        } else {
+            wideToolbar
+        }
+    }
+
+    private var title: some View {
+        VStack(spacing: 0) {
+            Text(model.current.name).font(.headline).lineLimit(1)
+            Text(statusText).font(.caption2).lineLimit(1)
+                .foregroundColor(model.settings.color("comment"))
+        }
+    }
+
+    // iPad用: すべてのボタンを並べる
+    private var wideToolbar: some View {
+        ZStack {
+            title.padding(.horizontal, 272)
 
             HStack(spacing: 2) {
                 icon("doc.badge.plus", "新規") { model.newFile() }
@@ -135,25 +157,77 @@ struct ContentView: View {
                 icon("square.and.arrow.up", "別名で保存") { model.saveCurrent(asNew: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Spacer()
-                icon("sidebar.right", "実行画面") { runner.showPanel.toggle() }
-                icon("gearshape", "設定") {
-                    model.editor.hideCompletions()
-                    model.editor.endEditing()
-                    showSettings = true
-                }
-                Button { model.runOrStop() } label: {
-                    Image(systemName: runner.running ? "stop.fill" : "play.fill")
-                        .font(.title2)
-                        .foregroundColor(model.settings.color(runner.running ? "self" : "string"))
-                        .frame(width: 48, height: 44)
-                }
-                .keyboardShortcut("r", modifiers: .command)
-                .accessibilityLabel(runner.running ? "停止" : "実行")
-                .disabled(!runner.ready || (!runner.running && !isPython))
-                .opacity(!runner.ready || (!runner.running && !isPython) ? 0.35 : 1)
+                icon("sidebar.right", "実行画面") { togglePanel(typing: false) }
+                icon("gearshape", "設定") { openSettings() }
+                runButton
             }
             .padding(.horizontal, 8)
         }
+    }
+
+    // iPhone用: よく使うボタンだけを出して、残りは「…」の中に入れる
+    private func compactToolbar(typing: Bool) -> some View {
+        HStack(spacing: 0) {
+            title.frame(maxWidth: .infinity)
+            icon("magnifyingglass", "検索と置換", width: 40) { model.editor.openFind() }
+                .keyboardShortcut("f", modifiers: .command)
+            icon("square.and.arrow.down", "保存", width: 40) { model.saveCurrent() }
+                .keyboardShortcut("s", modifiers: .command)
+            icon("rectangle.bottomthird.inset.filled", "実行画面", width: 40) {
+                togglePanel(typing: typing)
+            }
+            Menu {
+                Button { model.newFile() } label: { Label("新規ファイル", systemImage: "doc.badge.plus") }
+                Button { model.openFiles() } label: { Label("開く", systemImage: "folder") }
+                Button { model.chooseFolder() } label: {
+                    Label("作業フォルダ", systemImage: "folder.badge.gearshape")
+                }
+                Button { model.saveCurrent(asNew: true) } label: {
+                    Label("別名で保存", systemImage: "square.and.arrow.up")
+                }
+                Button { openSettings() } label: { Label("設定", systemImage: "gearshape") }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("そのほかの操作")
+            runButton
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func togglePanel(typing: Bool) {
+        model.editor.hideCompletions()
+        if typing {
+            // キーボードのために隠れているので、閉じてから表示する
+            model.editor.endEditing()
+            runner.showPanel = true
+        } else {
+            runner.showPanel.toggle()
+        }
+    }
+
+    private func openSettings() {
+        model.editor.hideCompletions()
+        model.editor.endEditing()
+        showSettings = true
+    }
+
+    private var runButton: some View {
+        let isPython = model.current.isPython
+        let disabled = !runner.ready || (!runner.running && !isPython)
+        return Button { model.runOrStop() } label: {
+            Image(systemName: runner.running ? "stop.fill" : "play.fill")
+                .font(.title2)
+                .foregroundColor(model.settings.color(runner.running ? "self" : "string"))
+                .frame(width: 48, height: 44)
+                .contentShape(Rectangle())
+        }
+        .keyboardShortcut("r", modifiers: .command)
+        .accessibilityLabel(runner.running ? "停止" : "実行")
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
     }
 
     private var statusText: String {
@@ -163,9 +237,11 @@ struct ContentView: View {
         return model.current.isPython ? "準備OK" : "実行できるのは .py だけです"
     }
 
-    private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func icon(_ name: String, _ label: String, width: CGFloat = 42,
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.title3).frame(width: 42, height: 44)
+            Image(systemName: name).font(.title3).frame(width: width, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -218,9 +294,15 @@ struct TabBar: View {
                     .padding(.leading, 14)
                     .frame(maxWidth: 220, maxHeight: .infinity)
                     .fixedSize(horizontal: true, vertical: false)
+                    .contentShape(Rectangle())
             }
             Button { model.close(tab.key) } label: {
-                Image(systemName: "xmark").font(.caption).frame(width: 36, height: 44)
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 52)
+                    .frame(maxHeight: .infinity)
+                    // 「×」の線だけでなく、まわりの四角全体を押せるようにする
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(tab.name + "を閉じる")
         }

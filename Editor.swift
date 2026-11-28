@@ -46,7 +46,11 @@ final class EditorBridge: ObservableObject {
         coordinator?.endFind()
     }
 
-    func endEditing() { coordinator?.textView?.resignFirstResponder() }
+    // どの入力欄を使っていても、キーボードを閉じる
+    func endEditing() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+    }
 }
 
 struct EditorArea: View {
@@ -151,7 +155,7 @@ struct FindBar: View {
 
     private func small(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).frame(width: 34, height: 34)
+            Image(systemName: icon).frame(width: 34, height: 34).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -165,7 +169,9 @@ struct CompletionList: View {
     var body: some View {
         if !bridge.completions.isEmpty {
             let width = min(300, area.width - 8)
-            let height = min(CGFloat(bridge.completions.count) * 38, 190)
+            // せまい画面では、一覧を低くする
+            let limit = min(190, max(area.height * 0.55, 76))
+            let height = min(CGFloat(bridge.completions.count) * 38, limit)
             let below = bridge.caret.maxY + 4
             // 下に入らないときは、カーソルの上に出す
             let y = below + height > area.height && bridge.caret.minY > height
@@ -297,6 +303,64 @@ final class CodeTextView: UITextView {
 
     @objc private func completionKey(_ command: UIKeyCommand) {
         if let input = command.input { onKey?(input) }
+    }
+}
+
+// MARK: - iPhone用の、キーボードの上のボタン
+
+final class KeyBar: UIInputView {
+    var onPress: ((String) -> Void)?
+
+    // (ボタンの文字, 入力する内容)
+    private static let keys: [(String, String)] = [
+        ("⇥", "\t"), (":", ":"), ("(", "("), (")", ")"), ("\"", "\""), ("'", "'"), ("=", "="),
+        ("_", "_"), ("[", "["), ("]", "]"), (".", "."), (",", ","), ("#", "#"),
+        ("+", "+"), ("-", "-"), ("*", "*"), ("/", "/"), ("<", "<"), (">", ">"), ("{", "{"), ("}", "}"),
+        ("元に戻す", "undo"),
+    ]
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 375, height: 46), inputViewStyle: .keyboard)
+        let scroll = UIScrollView()
+        scroll.showsHorizontalScrollIndicator = false
+        let row = UIStackView()
+        row.spacing = 6
+        for (title, value) in KeyBar.keys {
+            let button = make(title: title) { [weak self] in self?.onPress?(value) }
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+            row.addArrangedSubview(button)
+        }
+        // キーボードを閉じるボタンは、いつも右はしに出す
+        let close = make(title: "閉じる") { [weak self] in self?.onPress?("close") }
+        for view in [scroll, row, close] { view.translatesAutoresizingMaskIntoConstraints = false }
+        scroll.addSubview(row)
+        addSubview(scroll)
+        addSubview(close)
+        NSLayoutConstraint.activate([
+            close.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            close.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            close.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            close.widthAnchor.constraint(equalToConstant: 58),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("使いません") }
+
+    private func make(title: String, action: @escaping () -> Void) -> UIButton {
+        var style = UIButton.Configuration.gray()
+        style.title = title
+        style.baseForegroundColor = .label
+        style.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+        return UIButton(configuration: style, primaryAction: UIAction { _ in action() })
     }
 }
 
@@ -435,6 +499,32 @@ struct CodeEditor: UIViewRepresentable {
             bridge.coordinator = self
             view.hasCompletions = { [weak self] in !(self?.bridge.completions.isEmpty ?? true) }
             view.onKey = { [weak self] key in self?.completionKey(key) }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                let bar = KeyBar()
+                bar.onPress = { [weak self] value in self?.barKey(value) }
+                view.inputAccessoryView = bar
+            }
+        }
+
+        // キーボードの上のボタンが押されたとき
+        private func barKey(_ value: String) {
+            guard let view = textView else { return }
+            if value == "close" {
+                view.resignFirstResponder()
+                return
+            }
+            if value == "undo" {
+                typed = false
+                bridge.hideCompletions()
+                view.undoManager?.undo()
+                return
+            }
+            if view.markedTextRange != nil { view.unmarkText() }
+            let range = view.selectedRange
+            // キーボードで打ったときと同じように、かっこの自動入力などを行う
+            if handleInput(view, range, value) {
+                replace(range, with: value, cursor: range.location + (value as NSString).length)
+            }
         }
 
         private var font: UIFont {
@@ -456,7 +546,8 @@ struct CodeEditor: UIViewRepresentable {
             view.backgroundColor = settings.uiColor("bg")
             view.tintColor = settings.uiColor("func")
             view.keyboardAppearance = settings.isDark ? .dark : .light
-            view.gutterWidth = CGFloat(settings.size) * 3
+            let narrow = UIDevice.current.userInterfaceIdiom == .phone
+            view.gutterWidth = CGFloat(settings.size) * (narrow ? 2.5 : 3)
             view.textContainerInset = UIEdgeInsets(top: 8, left: view.gutterWidth, bottom: 8, right: 8)
             view.gutter.numberColor = settings.uiColor("fg").withAlphaComponent(0.4)
             view.gutter.numberFont = UIFont.monospacedSystemFont(ofSize: CGFloat(settings.size) - 2, weight: .regular)
@@ -666,6 +757,11 @@ struct CodeEditor: UIViewRepresentable {
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange,
                       replacementText input: String) -> Bool {
+            handleInput(textView, range, input)
+        }
+
+        // true なら、そのまま入力する。false なら、ここで入力を済ませた
+        private func handleInput(_ textView: UITextView, _ range: NSRange, _ input: String) -> Bool {
             typed = input.count <= 1
             if textView.markedTextRange != nil { return true }
 
