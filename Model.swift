@@ -9,16 +9,16 @@ enum Theme {
     static let all: [String: [String: String]] = [
         "One Dark Pro Flat": ["bg": "#282c34", "fg": "#abb2bf", "keyword": "#c678dd", "string": "#98c379",
                               "number": "#d19a66", "func": "#61afef", "builtin": "#56b6c2",
-                              "comment": "#7f848e", "type": "#e5c07b", "self": "#e06c75"],
+                              "comment": "#7f848e", "type": "#e5c07b", "variable": "#e06c75", "self": "#e06c75"],
         "ライト": ["bg": "#fafafa", "fg": "#383a42", "keyword": "#a626a4", "string": "#3d7f3c",
                  "number": "#986801", "func": "#2f66d0", "builtin": "#0b7285",
-                 "comment": "#808189", "type": "#a36f00", "self": "#ca3e35"],
+                 "comment": "#808189", "type": "#a36f00", "variable": "#ca3e35", "self": "#ca3e35"],
         "Monokai風": ["bg": "#272822", "fg": "#f8f8f2", "keyword": "#f92672", "string": "#e6db74",
                      "number": "#ae81ff", "func": "#a6e22e", "builtin": "#66d9ef",
-                     "comment": "#8f8a73", "type": "#66d9ef", "self": "#fd971f"],
+                     "comment": "#8f8a73", "type": "#e6c36a", "variable": "#ff7a85", "self": "#fd971f"],
         "ブラック": ["bg": "#000000", "fg": "#d4d4d4", "keyword": "#c586c0", "string": "#ce9178",
                   "number": "#b5cea8", "func": "#4fc1ff", "builtin": "#4ec9b0",
-                  "comment": "#6a9955", "type": "#dcdcaa", "self": "#f44747"]
+                  "comment": "#6a9955", "type": "#dcdcaa", "variable": "#f47a7a", "self": "#f44747"]
     ]
 
     struct Item: Identifiable {
@@ -29,7 +29,8 @@ enum Theme {
     static let editable: [Item] = [
         Item(id: "bg", label: "背景"), Item(id: "fg", label: "ふつうの文字"),
         Item(id: "keyword", label: "キーワード（if など）"), Item(id: "string", label: "文字列"),
-        Item(id: "number", label: "数字"), Item(id: "func", label: "関数・ボタン"),
+        Item(id: "variable", label: "変数"), Item(id: "type", label: "モジュール名・クラス名"),
+        Item(id: "number", label: "数字"), Item(id: "func", label: "関数・「.」の後ろ・ボタン"),
         Item(id: "builtin", label: "組み込み・記号"), Item(id: "comment", label: "コメント")
     ]
 }
@@ -63,6 +64,8 @@ struct AppSettings: Codable, Equatable {
     var lineNumbers = true
     var indentWidth = 4
     var keyBar = true
+    var rainbow = true
+    var boldFunctions = true
     // 振動と傾き
     var vibration = true
     var vibrationPower = 100
@@ -99,6 +102,8 @@ struct AppSettings: Codable, Equatable {
         lineNumbers = (try? c.decode(Bool.self, forKey: .lineNumbers)) ?? lineNumbers
         indentWidth = (try? c.decode(Int.self, forKey: .indentWidth)) ?? indentWidth
         keyBar = (try? c.decode(Bool.self, forKey: .keyBar)) ?? keyBar
+        rainbow = (try? c.decode(Bool.self, forKey: .rainbow)) ?? rainbow
+        boldFunctions = (try? c.decode(Bool.self, forKey: .boldFunctions)) ?? boldFunctions
         vibration = (try? c.decode(Bool.self, forKey: .vibration)) ?? vibration
         vibrationPower = (try? c.decode(Int.self, forKey: .vibrationPower)) ?? vibrationPower
         lockRotation = (try? c.decode(Bool.self, forKey: .lockRotation)) ?? lockRotation

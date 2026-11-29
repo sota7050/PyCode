@@ -350,6 +350,8 @@ struct SettingsView: View {
                         ForEach([2, 4, 8], id: \.self) { Text("\($0)個").tag($0) }
                     }
                     Toggle("行番号を表示する", isOn: $model.settings.lineNumbers)
+                    Toggle("かっこを重なりごとに色分けする", isOn: $model.settings.rainbow)
+                    Toggle("関数の名前を太字にする", isOn: $model.settings.boldFunctions)
                     Toggle("折り返した行も字下げをそろえる", isOn: $model.settings.wrapIndent)
                     Toggle("かっこ・引用符を自動で閉じる", isOn: $model.settings.pair)
                     if UIDevice.current.userInterfaceIdiom == .phone {

@@ -375,7 +375,7 @@ final class KeyBar: UIInputView {
 // MARK: - Pythonの文字の分け方
 
 enum Syntax {
-    static let pattern = ##"(#[^\n]*)|((?:\b[rRbBfFuU]{1,2})?(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|(\b\d[\w.]*)|([\p{L}_][\p{L}\p{N}_]*)|([+\-*/%=<>!&|^~]+)"##
+    static let pattern = ##"(#[^\n]*)|((?:\b[rRbBfFuU]{1,2})?(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|(\b\d[\w.]*)|([\p{L}_][\p{L}\p{N}_]*)|([+\-*/%=<>!&|^~]+)|([()\[\]{}])"##
     static let token = try! NSRegularExpression(pattern: pattern)
 
     static let keywords: Set<String> = Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case".split(separator: " ").map(String.init))
@@ -401,10 +401,71 @@ enum Syntax {
         return closed ? "" : String(quote)
     }
 
-    static func highlight(_ storage: NSTextStorage, settings: AppSettings, font: UIFont, python: Bool,
-                          maxIndent: CGFloat) {
-        let source = storage.string
+    // これより長いファイルは、軽くするために、見えているあたりだけ色分けする
+    static let largeLength = 100_000
+
+    // import の行
+    fileprivate struct ImportLine {
+        let range: NSRange
+        let namesStart: Int?    // from ○○ import △△ の △△ が始まる場所
+    }
+
+    // ファイル全体から集めた名前
+    struct Names {
+        var modules: Set<String> = []     // import した部品(モジュール)の名前
+        var imported: Set<String> = []    // from ○○ import で取り出した名前
+        var classes: Set<String> = []
+        var functions: Set<String> = []
+        fileprivate var importLines: [ImportLine] = []
+    }
+
+    private static let importPattern = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:from[ \t]+([\p{L}\p{N}_.]+)[ \t]+import[ \t]*(\([^)]*\)|[^\n#;]+)|import[ \t]+([^\n#;]+))"#,
+        options: [.anchorsMatchLines])
+    private static let definitionPattern = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:async[ \t]+)?(def|class)[ \t]+([\p{L}_][\p{L}\p{N}_]*)"#,
+        options: [.anchorsMatchLines])
+
+    // 大文字で始まり、小文字もある名前(クラスによくある形)
+    private static func looksLikeClass(_ word: String) -> Bool {
+        (word.first?.isUppercase ?? false) && word.contains { $0.isLowercase }
+    }
+
+    static func collectNames(_ source: String) -> Names {
         let text = source as NSString
+        let all = NSRange(location: 0, length: text.length)
+        var names = Names()
+        for match in importPattern.matches(in: source, range: all) {
+            let fromList = match.range(at: 2)
+            let isFrom = fromList.location != NSNotFound
+            let list = text.substring(with: isFrom ? fromList : match.range(at: 3))
+            for part in list.split(separator: ",") {
+                let words = part.split { $0.isWhitespace || $0 == "(" || $0 == ")" }.map(String.init)
+                guard let first = words.first, first != "*" else { continue }
+                let alias: String? = words.count >= 3 && words[1] == "as" ? words[2] : nil
+                if isFrom {
+                    let name = alias ?? first
+                    if looksLikeClass(name) { names.classes.insert(name) }
+                    else { names.imported.insert(name) }
+                } else if let name = alias ?? first.split(separator: ".").first.map(String.init) {
+                    names.modules.insert(name)
+                }
+            }
+            names.importLines.append(ImportLine(range: match.range,
+                                                namesStart: isFrom ? fromList.location : nil))
+        }
+        for match in definitionPattern.matches(in: source, range: all) {
+            let name = text.substring(with: match.range(at: 2))
+            if text.substring(with: match.range(at: 1)) == "class" { names.classes.insert(name) }
+            else { names.functions.insert(name) }
+        }
+        return names
+    }
+
+    // 全体をふつうの文字の形に戻してから、色を付ける。大きいファイルの色は colorize で付ける
+    static func highlight(_ storage: NSTextStorage, settings: AppSettings, font: UIFont,
+                          maxIndent: CGFloat) {
+        let text = storage.string as NSString
         let all = NSRange(location: 0, length: text.length)
         let paragraph = NSMutableParagraphStyle()
         paragraph.defaultTabInterval = (" " as NSString).size(withAttributes: [.font: font]).width * 4
@@ -415,44 +476,122 @@ enum Syntax {
         if settings.wrapIndent {
             indentWrappedLines(storage, text: text, font: font, base: paragraph, maxIndent: maxIndent)
         }
-        // 非常に長いファイルは、軽くするために色分けしない
-        if python && text.length <= 100_000 {
-            var colors: [String: UIColor] = [:]
-            for key in ["comment", "string", "number", "keyword", "type", "func", "self", "builtin"] {
-                colors[key] = settings.uiColor(key)
-            }
-            var previous = ""
-            for match in token.matches(in: source, range: all) {
-                var key: String?
-                if match.range(at: 1).location != NSNotFound {
-                    key = "comment"
-                } else if match.range(at: 2).location != NSNotFound {
-                    key = "string"
-                } else if match.range(at: 3).location != NSNotFound {
+        storage.endEditing()
+    }
+
+    // range の部分に色を付ける(range は行の始まりから始める)
+    static func colorize(_ storage: NSTextStorage, range: NSRange, names: Names,
+                         settings: AppSettings, font: UIFont) {
+        let source = storage.string
+        let text = source as NSString
+        var colors: [String: UIColor] = [:]
+        for key in ["comment", "string", "number", "keyword", "type", "func", "self", "builtin", "variable"] {
+            colors[key] = settings.uiColor(key)
+        }
+        let bold = UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .bold)
+        let bracketColors = ["number", "keyword", "builtin"]
+        var depth = 0             // かっこが何重になっているか
+        var previous = ""
+        var moduleDot = -1        // 「pygame.」のような、部品の名前の後ろの「.」の場所
+        var importIndex = 0
+
+        storage.beginEditing()
+        for match in token.matches(in: source, range: range) {
+            let place = match.range.location
+            var key: String?
+            var isFunction = false
+            if match.range(at: 1).location != NSNotFound {
+                key = "comment"
+            } else if match.range(at: 2).location != NSNotFound {
+                key = "string"
+            } else if match.range(at: 3).location != NSNotFound {
+                key = "number"
+            } else if match.range(at: 5).location != NSNotFound {
+                key = "builtin"
+            } else if match.range(at: 6).location != NSNotFound {
+                if settings.rainbow {
+                    let c = text.character(at: place)
+                    let opening = c == 40 || c == 91 || c == 123   // ( [ {
+                    if !opening { depth = Swift.max(depth - 1, 0) }
+                    key = bracketColors[depth % bracketColors.count]
+                    if opening { depth += 1 }
+                }
+            } else {
+                let word = text.substring(with: match.range)
+                var next = NSMaxRange(match.range)
+                while next < text.length && (text.character(at: next) == 32 || text.character(at: next) == 9) {
+                    next += 1
+                }
+                let call = next < text.length && text.character(at: next) == 40       // (
+                let dotNext = next < text.length && text.character(at: next) == 46    // .
+                let afterDot = place > 0 && text.character(at: place - 1) == 46
+                while importIndex < names.importLines.count
+                        && NSMaxRange(names.importLines[importIndex].range) <= place {
+                    importIndex += 1
+                }
+                var importLine: ImportLine?
+                if importIndex < names.importLines.count
+                    && NSLocationInRange(place, names.importLines[importIndex].range) {
+                    importLine = names.importLines[importIndex]
+                }
+                var isModule = false
+
+                if word == "True" || word == "False" || word == "None" {
                     key = "number"
-                } else if match.range(at: 5).location != NSNotFound {
-                    key = "builtin"
-                } else {
-                    let word = text.substring(with: match.range)
-                    let end = NSMaxRange(match.range)
-                    var next = end
-                    while next < text.length && (text.character(at: next) == 32 || text.character(at: next) == 9) {
-                        next += 1
+                } else if keywords.contains(word) {
+                    key = "keyword"
+                } else if previous == "class" {
+                    key = "type"
+                } else if previous == "def" {
+                    key = "func"
+                    isFunction = true
+                } else if let line = importLine {
+                    if let start = line.namesStart, place >= start,
+                       !names.classes.contains(word), !names.modules.contains(word) {
+                        // from ○○ import で取り出した名前
+                        isModule = text.range(of: word + ".").location != NSNotFound
+                        key = isModule ? "type" : "func"
+                    } else {
+                        key = "type"
                     }
-                    let call = next < text.length && text.character(at: next) == 40
-                    let afterDot = match.range.location > 0 && text.character(at: match.range.location - 1) == 46
-                    if word == "True" || word == "False" || word == "None" { key = "number" }
-                    else if keywords.contains(word) { key = "keyword" }
-                    else if previous == "class" { key = "type" }
-                    else if previous == "def" { key = "func" }
-                    else if word == "self" { key = "self" }
-                    else if builtins.contains(word) && !afterDot { key = "builtin" }
-                    else if call { key = "func" }
-                    previous = word
+                } else if afterDot {
+                    // 「.」の後ろ: 部品の中の部品やクラスは黄色、そのほか(rect など)は青
+                    let fromModule = place - 1 == moduleDot
+                    if fromModule && dotNext {
+                        key = "type"
+                        isModule = true
+                    } else if fromModule && looksLikeClass(word) {
+                        key = "type"
+                    } else {
+                        key = "func"
+                        isFunction = call
+                    }
+                } else if word == "self" || word == "cls" {
+                    key = "self"
+                } else if names.modules.contains(word) || (dotNext && names.imported.contains(word)) {
+                    key = "type"
+                    isModule = true
+                } else if names.classes.contains(word) || word.hasSuffix("Error") || word == "Exception" {
+                    key = "type"
+                } else if names.functions.contains(word) {
+                    key = "func"
+                    isFunction = true
+                } else if builtins.contains(word) {
+                    key = "builtin"
+                } else if call && !looksLikeClass(word) {
+                    key = "func"
+                    isFunction = true
+                } else {
+                    key = "variable"
                 }
-                if let key, let color = colors[key] {
-                    storage.addAttribute(.foregroundColor, value: color, range: match.range)
-                }
+                if isModule && dotNext { moduleDot = next }
+                previous = word
+            }
+            if let key, let color = colors[key] {
+                storage.addAttribute(.foregroundColor, value: color, range: match.range)
+            }
+            if isFunction && settings.boldFunctions {
+                storage.addAttribute(.font, value: bold, range: match.range)
             }
         }
         storage.endEditing()
@@ -529,6 +668,9 @@ struct CodeEditor: UIViewRepresentable {
         private var applying = false   // プログラムから内容を変えている間は true
         private var typed = false
         private var keyBar: KeyBar?
+        private var names = Syntax.Names()
+        private var colored = NSRange(location: 0, length: 0)  // 色を付けた範囲
+        private var styling = false  // 色を付けている間は true
         private var shownAt = 0         // 候補を出したときのカーソルの位置
         private var positions: [String: (NSRange, CGPoint)] = [:]
         private var matches: [NSRange] = []
@@ -620,10 +762,23 @@ struct CodeEditor: UIViewRepresentable {
         }
 
         private func restyleText(_ view: CodeTextView) {
+            styling = true
+            defer { styling = false }
             let selection = view.selectedRange
             let textWidth = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
-            Syntax.highlight(view.textStorage, settings: settings, font: font, python: isPython,
+            Syntax.highlight(view.textStorage, settings: settings, font: font,
                              maxIndent: Swift.max((textWidth - view.gutterWidth) * 0.6, 120))
+            colored = NSRange(location: 0, length: 0)
+            if isPython {
+                names = Syntax.collectNames(view.textStorage.string)
+                if view.textStorage.length <= Syntax.largeLength {
+                    colored = NSRange(location: 0, length: view.textStorage.length)
+                    Syntax.colorize(view.textStorage, range: colored, names: names,
+                                    settings: settings, font: font)
+                } else {
+                    colorVisible(view)
+                }
+            }
             // 見つかった場所に色を付ける(今の場所は濃くする)
             let length = view.textStorage.length
             for (i, range) in matches.enumerated() where NSMaxRange(range) <= length {
@@ -635,6 +790,32 @@ struct CodeEditor: UIViewRepresentable {
             view.typingAttributes = [.font: font, .foregroundColor: settings.uiColor("fg")]
             view.selectedRange = selection
             view.gutter.setNeedsDisplay()
+        }
+
+        // 大きいファイルは、見えているあたりに色が付いていなければ、そこだけ付ける
+        private func colorVisible(_ view: CodeTextView) {
+            let length = view.textStorage.length
+            guard isPython, length > Syntax.largeLength, view.markedTextRange == nil else { return }
+            let area = CGRect(x: 0,
+                              y: Swift.max(view.contentOffset.y - view.textContainerInset.top, 0),
+                              width: view.textContainer.size.width,
+                              height: Swift.max(view.bounds.height, 600))
+            let glyphs = view.layoutManager.glyphRange(forBoundingRect: area, in: view.textContainer)
+            let visible = view.layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            if visible.location >= colored.location && NSMaxRange(visible) <= NSMaxRange(colored) {
+                return
+            }
+            // 少し広めに色を付けておく
+            let start = Swift.max(visible.location - 6000, 0)
+            let end = Swift.min(NSMaxRange(visible) + 6000, length)
+            let range = (view.textStorage.string as NSString)
+                .lineRange(for: NSRange(location: start, length: end - start))
+            colored = range
+            let before = styling
+            styling = true
+            defer { styling = before }
+            Syntax.colorize(view.textStorage, range: range, names: names, settings: settings, font: font)
+            // 検索で見つかった場所の色は、そのまま残る(背景の色は変えないため)
         }
 
         // MARK: 文字の入れかえ(「元に戻す」が使える方法)
@@ -681,6 +862,7 @@ struct CodeEditor: UIViewRepresentable {
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             scrollView.setNeedsLayout()
+            if !applying, !styling, let view = scrollView as? CodeTextView { colorVisible(view) }
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
