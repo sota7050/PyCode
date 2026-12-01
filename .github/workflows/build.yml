@@ -20,15 +20,47 @@ jobs:
           for f in pyodide.js pyodide.asm.mjs pyodide.asm.wasm python_stdlib.zip pyodide-lock.json; do
             cp "pyodide/$f" "$APP/www/pyodide/"
           done
-          read -r WHL SHA < <(python3 -c 'import json; p=json.load(open("pyodide/pyodide-lock.json"))["packages"]["pygame-ce"]; print(p["file_name"], p["sha256"])')
-          curl -fsSL -o "$APP/www/pyodide/$WHL" "https://cdn.jsdelivr.net/pyodide/v$VER/full/$WHL"
-          echo "$SHA  $APP/www/pyodide/$WHL" | shasum -a 256 -c -
+          # アプリに入れる部品。必要な部品(依存先)も自動で集めて、中身が正しいか確かめる
+          python3 - "$VER" "$APP/www/pyodide" <<'PY'
+          import hashlib, json, sys, urllib.request
+          version, folder = sys.argv[1], sys.argv[2]
+          wanted = ["pygame-ce", "numpy", "matplotlib", "pandas", "scipy", "sympy",
+                    "pillow", "networkx", "beautifulsoup4", "pyyaml"]
+          packages = json.load(open(folder + "/pyodide-lock.json"))["packages"]
+          todo, done = list(wanted), set()
+          while todo:
+              name = todo.pop()
+              if name in done:
+                  continue
+              done.add(name)
+              info = packages[name]
+              todo.extend(info.get("depends", []))
+              file = info["file_name"]
+              url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{file}"
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(url, timeout=120) as response:
+                          data = response.read()
+                      break
+                  except OSError:
+                      if attempt == 2:
+                          raise
+              if hashlib.sha256(data).hexdigest() != info["sha256"]:
+                  sys.exit("中身が正しくありません: " + file)
+              with open(folder + "/" + file, "wb") as out:
+                  out.write(data)
+              print(file, len(data) // 1024, "KB")
+          PY
 
       - name: Build app
         run: |
           set -euo pipefail
           APP=Payload/PyEditor.app
           cp Info.plist "$APP/"
+          # アプリの名前や、許可を求める文を、日本語と英語で用意する
+          mkdir -p "$APP/ja.lproj" "$APP/en.lproj"
+          printf '"CFBundleDisplayName" = "Pygameエディタ";\n"NSMotionUsageDescription" = "傾きを使うプログラムを実行するために使います。";\n"NSPhotoLibraryAddUsageDescription" = "グラフの画像を写真に保存するために使います。";\n' > "$APP/ja.lproj/InfoPlist.strings"
+          printf '"CFBundleDisplayName" = "Pygame Editor";\n"NSMotionUsageDescription" = "Used to run programs that read the device tilt.";\n"NSPhotoLibraryAddUsageDescription" = "Used to save chart images to your photos.";\n' > "$APP/en.lproj/InfoPlist.strings"
           xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.4 -parse-as-library -swift-version 5 -O *.swift -o "$APP/PyEditor"
           plutil -lint "$APP/Info.plist"
           codesign --force --sign - "$APP"
