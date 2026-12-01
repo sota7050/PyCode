@@ -119,9 +119,10 @@ final class FileStore: NSObject, UIDocumentPickerDelegate {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]
         guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
                                                          options: [.skipsHiddenFiles]) else {
-            throw ProjectError(errorDescription: "作業フォルダーを読めませんでした。")
+            throw ProjectError(errorDescription: L("作業フォルダーを読めませんでした。", "Could not read the work folder."))
         }
-        let tooBig = ProjectError(errorDescription: "作業フォルダーが大きすぎます(500個・合計30MBまで)。必要なファイルだけを入れたフォルダーを選んでください。")
+        let tooBig = ProjectError(errorDescription: L("作業フォルダーが大きすぎます(500個・合計30MBまで)。必要なファイルだけを入れたフォルダーを選んでください。",
+                                                      "The work folder is too large (up to 500 items and 30 MB). Choose a folder with only the files you need."))
         let rootCount = parts(root).count
         var files: [String: Data] = [:]
         var folders: [String] = []
@@ -167,7 +168,8 @@ final class FileStore: NSObject, UIDocumentPickerDelegate {
                         // 実行中にほかの場所で変わったファイルは、上書きしない
                         let now = try readData(target)
                         if now != project.originals[path] && now != data {
-                            notes.append("「\(path)」はほかの場所で変わっていたので、上書きしませんでした。")
+                            notes.append(L("「\(path)」はほかの場所で変わっていたので、上書きしませんでした。",
+                                           "\"\(path)\" was changed somewhere else, so it was not overwritten."))
                             continue
                         }
                     } else {
@@ -177,7 +179,7 @@ final class FileStore: NSObject, UIDocumentPickerDelegate {
                     try writeData(data, to: target)
                     project.originals[path] = data
                 } catch {
-                    notes.append("「\(path)」を保存できませんでした: \(error.localizedDescription)")
+                    notes.append(L("「\(path)」を保存できませんでした: ", "Could not save \"\(path)\": ") + error.localizedDescription)
                 }
             }
         }

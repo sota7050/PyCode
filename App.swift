@@ -39,6 +39,16 @@ struct ContentView: View {
             SettingsView(model: model)
                 .preferredColorScheme(model.settings.isDark ? .dark : .light)
         }
+        .sheet(isPresented: $runner.showPlots) {
+            PlotsView(runner: runner)
+                .preferredColorScheme(model.settings.isDark ? .dark : .light)
+        }
+        .fullScreenCover(isPresented: $model.showGuide) {
+            NavigationStack {
+                GuideView(model: model, onDone: { model.finishGuide() })
+            }
+            .preferredColorScheme(model.settings.isDark ? .dark : .light)
+        }
         .onAppear { model.refresh() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { model.refresh() } else { model.persist() }
@@ -157,20 +167,20 @@ struct ContentView: View {
             title.padding(.horizontal, 272)
 
             HStack(spacing: 2) {
-                icon("doc.badge.plus", "新規") { model.newFile() }
+                icon("doc.badge.plus", L("新規", "New")) { model.newFile() }
                     .keyboardShortcut("n", modifiers: .command)
-                icon("folder", "開く") { model.openFiles() }
+                icon("folder", L("開く", "Open")) { model.openFiles() }
                     .keyboardShortcut("o", modifiers: .command)
-                icon("folder.badge.gearshape", "作業フォルダ") { model.chooseFolder() }
-                icon("magnifyingglass", "検索と置換") { model.editor.openFind() }
+                icon("folder.badge.gearshape", L("作業フォルダ", "Work Folder")) { model.chooseFolder() }
+                icon("magnifyingglass", L("検索と置換", "Find and Replace")) { model.editor.openFind() }
                     .keyboardShortcut("f", modifiers: .command)
-                icon("square.and.arrow.down", "保存") { model.saveCurrent() }
+                icon("square.and.arrow.down", L("保存", "Save")) { model.saveCurrent() }
                     .keyboardShortcut("s", modifiers: .command)
-                icon("square.and.arrow.up", "別名で保存") { model.saveCurrent(asNew: true) }
+                icon("square.and.arrow.up", L("別名で保存", "Save As")) { model.saveCurrent(asNew: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Spacer()
-                icon("sidebar.right", "実行画面") { togglePanel(typing: false) }
-                icon("gearshape", "設定") { openSettings() }
+                icon("sidebar.right", L("実行画面", "Output")) { togglePanel(typing: false) }
+                icon("gearshape", L("設定", "Settings")) { openSettings() }
                 runButton
             }
             .padding(.horizontal, 8)
@@ -181,29 +191,29 @@ struct ContentView: View {
     private func compactToolbar(typing: Bool) -> some View {
         HStack(spacing: 0) {
             title.frame(maxWidth: .infinity)
-            icon("magnifyingglass", "検索と置換", width: 40) { model.editor.openFind() }
+            icon("magnifyingglass", L("検索と置換", "Find and Replace"), width: 40) { model.editor.openFind() }
                 .keyboardShortcut("f", modifiers: .command)
-            icon("square.and.arrow.down", "保存", width: 40) { model.saveCurrent() }
+            icon("square.and.arrow.down", L("保存", "Save"), width: 40) { model.saveCurrent() }
                 .keyboardShortcut("s", modifiers: .command)
-            icon("rectangle.bottomthird.inset.filled", "実行画面", width: 40) {
+            icon("rectangle.bottomthird.inset.filled", L("実行画面", "Output"), width: 40) {
                 togglePanel(typing: typing)
             }
             Menu {
-                Button { model.newFile() } label: { Label("新規ファイル", systemImage: "doc.badge.plus") }
-                Button { model.openFiles() } label: { Label("開く", systemImage: "folder") }
+                Button { model.newFile() } label: { Label(L("新規ファイル", "New File"), systemImage: "doc.badge.plus") }
+                Button { model.openFiles() } label: { Label(L("開く", "Open"), systemImage: "folder") }
                 Button { model.chooseFolder() } label: {
-                    Label("作業フォルダ", systemImage: "folder.badge.gearshape")
+                    Label(L("作業フォルダ", "Work Folder"), systemImage: "folder.badge.gearshape")
                 }
                 Button { model.saveCurrent(asNew: true) } label: {
-                    Label("別名で保存", systemImage: "square.and.arrow.up")
+                    Label(L("別名で保存", "Save As"), systemImage: "square.and.arrow.up")
                 }
-                Button { openSettings() } label: { Label("設定", systemImage: "gearshape") }
+                Button { openSettings() } label: { Label(L("設定", "Settings"), systemImage: "gearshape") }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)
                     .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("そのほかの操作")
+            .accessibilityLabel(L("そのほかの操作", "More"))
             runButton
         }
         .padding(.horizontal, 6)
@@ -237,16 +247,16 @@ struct ContentView: View {
                 .contentShape(Rectangle())
         }
         .keyboardShortcut("r", modifiers: .command)
-        .accessibilityLabel(runner.running ? "停止" : "実行")
+        .accessibilityLabel(runner.running ? L("停止", "Stop") : L("実行", "Run"))
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1)
     }
 
     private var statusText: String {
-        if runner.failed { return "読み込みに失敗しました" }
-        if !runner.ready { return "準備中…" }
-        if runner.running { return "実行中" }
-        return model.current.isPython ? "準備OK" : "実行できるのは .py だけです"
+        if runner.failed { return L("読み込みに失敗しました", "Failed to load") }
+        if !runner.ready { return L("準備中…", "Preparing...") }
+        if runner.running { return L("実行中", "Running") }
+        return model.current.isPython ? L("準備OK", "Ready") : L("実行できるのは .py だけです", "Only .py can run")
     }
 
     private func icon(_ name: String, _ label: String, width: CGFloat = 42,
@@ -261,6 +271,14 @@ struct ContentView: View {
     private var console: some View {
         VStack(spacing: 0) {
             model.settings.color("fg").opacity(0.18).frame(height: 1)
+            if !runner.plots.isEmpty {
+                Button { runner.showPlots = true } label: {
+                    Label(L("グラフを見る(\(runner.plots.count)枚)", "Show charts (\(runner.plots.count))"),
+                          systemImage: "chart.xyaxis.line")
+                        .font(.subheadline)
+                        .padding(.vertical, 6)
+                }
+            }
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -316,7 +334,7 @@ struct TabBar: View {
                     // 「×」の線だけでなく、まわりの四角全体を押せるようにする
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(tab.name + "を閉じる")
+            .accessibilityLabel(L("\(tab.name)を閉じる", "Close \(tab.name)"))
         }
         .buttonStyle(.plain)
         .foregroundColor(settings.color(active ? "fg" : "comment"))
@@ -335,115 +353,132 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                helpSection
                 colorSection
-                Section("保存") {
-                    Toggle("実行するときに元のファイルへ保存する", isOn: $model.settings.saveOnRun)
-                    Toggle("入力中も元のファイルへ自動で保存する", isOn: $model.settings.autofile)
+                Section(L("保存", "Saving")) {
+                    Toggle(L("実行するときに元のファイルへ保存する", "Save to the file when running"), isOn: $model.settings.saveOnRun)
+                    Toggle(L("入力中も元のファイルへ自動で保存する", "Auto-save while typing"), isOn: $model.settings.autofile)
                 }
                 messageSection
                 screenSection
-                Section("エディタ") {
-                    Picker("文字の大きさ", selection: $model.settings.size) {
+                Section(L("エディタ", "Editor")) {
+                    Picker(L("文字の大きさ", "Text size"), selection: $model.settings.size) {
                         ForEach([10, 12, 14, 16, 18, 20, 22, 24], id: \.self) { Text("\($0)").tag($0) }
                     }
-                    Picker("字下げの空白の数", selection: $model.settings.indentWidth) {
-                        ForEach([2, 4, 8], id: \.self) { Text("\($0)個").tag($0) }
+                    Picker(L("字下げの空白の数", "Indent width"), selection: $model.settings.indentWidth) {
+                        ForEach([2, 4, 8], id: \.self) { Text(L("\($0)個", "\($0) spaces")).tag($0) }
                     }
-                    Toggle("行番号を表示する", isOn: $model.settings.lineNumbers)
-                    Toggle("かっこを重なりごとに色分けする", isOn: $model.settings.rainbow)
-                    Toggle("関数の名前を太字にする", isOn: $model.settings.boldFunctions)
-                    Toggle("折り返した行も字下げをそろえる", isOn: $model.settings.wrapIndent)
-                    Toggle("かっこ・引用符を自動で閉じる", isOn: $model.settings.pair)
+                    Toggle(L("行番号を表示する", "Show line numbers"), isOn: $model.settings.lineNumbers)
+                    Toggle(L("かっこを重なりごとに色分けする", "Color brackets by depth"), isOn: $model.settings.rainbow)
+                    Toggle(L("関数の名前を太字にする", "Bold function names"), isOn: $model.settings.boldFunctions)
+                    Toggle(L("折り返した行も字下げをそろえる", "Indent wrapped lines"), isOn: $model.settings.wrapIndent)
+                    Toggle(L("かっこ・引用符を自動で閉じる", "Auto-close brackets and quotes"), isOn: $model.settings.pair)
                     if UIDevice.current.userInterfaceIdiom == .phone {
-                        Toggle("キーボードの上に記号ボタンを出す", isOn: $model.settings.keyBar)
+                        Toggle(L("キーボードの上に記号ボタンを出す", "Symbol buttons above keyboard"), isOn: $model.settings.keyBar)
                     }
                 }
-                Section("入力補完") {
-                    Toggle("入力補完を使う", isOn: $model.settings.complete)
-                    Picker("何文字目から候補を出すか", selection: $model.settings.min) {
-                        ForEach([1, 2, 3, 4, 5], id: \.self) { Text("\($0)文字目").tag($0) }
+                Section(L("入力補完", "Autocomplete")) {
+                    Toggle(L("入力補完を使う", "Use autocomplete"), isOn: $model.settings.complete)
+                    Picker(L("何文字目から候補を出すか", "Suggest after"), selection: $model.settings.min) {
+                        ForEach([1, 2, 3, 4, 5], id: \.self) { Text(L("\($0)文字目", "\($0) letters")).tag($0) }
                     }
-                    Toggle("「.」の直後にも候補を出す", isOn: $model.settings.dot)
+                    Toggle(L("「.」の直後にも候補を出す", "Suggest right after \".\""), isOn: $model.settings.dot)
                 }
                 deviceSection
                 Section {
-                    Button("すべての設定を初めの状態に戻す", role: .destructive) {
+                    Button(L("すべての設定を初めの状態に戻す", "Reset all settings"), role: .destructive) {
                         model.settings = AppSettings()
                     }
                 }
             }
-            .navigationTitle("設定")
+            .navigationTitle(L("設定", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完了") { dismiss() }
+                    Button(L("完了", "Done")) { dismiss() }
                 }
+            }
+        }
+    }
+
+    private var helpSection: some View {
+        Section(L("言語と説明", "Language and help")) {
+            LanguagePicker(model: model)
+            NavigationLink {
+                GuideView(model: model, onDone: nil)
+            } label: {
+                Label(L("操作説明", "How to use"), systemImage: "book")
+            }
+            NavigationLink {
+                HintView(model: model, close: { dismiss() })
+            } label: {
+                Label(L("ヒント(書き方の一覧)", "Hints (code reference)"), systemImage: "lightbulb")
             }
         }
     }
 
     private var messageSection: some View {
-        Section("開始・終了のお知らせ") {
-            Toggle("実行を始めたことを表示する", isOn: $model.settings.startMessage)
+        Section(L("開始・終了のお知らせ", "Start and finish messages")) {
+            Toggle(L("実行を始めたことを表示する", "Show a message when starting"), isOn: $model.settings.startMessage)
             if model.settings.startMessage {
-                Toggle("Pythonなどの版を表示する", isOn: $model.settings.startVersions)
-                Toggle("ファイル名を表示する", isOn: $model.settings.startName)
-                Toggle("始めた時刻を表示する", isOn: $model.settings.startTime)
+                Toggle(L("Pythonなどの版を表示する", "Show versions"), isOn: $model.settings.startVersions)
+                Toggle(L("ファイル名を表示する", "Show file name"), isOn: $model.settings.startName)
+                Toggle(L("始めた時刻を表示する", "Show start time"), isOn: $model.settings.startTime)
             }
-            Toggle("終わったときに実行時間を表示する", isOn: $model.settings.endTime)
+            Toggle(L("終わったときに実行時間を表示する", "Show run time at the end"), isOn: $model.settings.endTime)
         }
     }
 
     private var screenSection: some View {
-        Section("実行画面") {
-            Toggle("実行するたびに、前の文字を消す", isOn: $model.settings.clearOnRun)
-            Picker("出力の文字の大きさ", selection: $model.settings.consoleSize) {
+        Section(L("実行画面", "Output")) {
+            Toggle(L("実行するたびに、前の文字を消す", "Clear output on each run"), isOn: $model.settings.clearOnRun)
+            Picker(L("出力の文字の大きさ", "Output text size"), selection: $model.settings.consoleSize) {
                 ForEach([10, 12, 14, 16, 18, 20], id: \.self) { Text("\($0)").tag($0) }
             }
-            Picker("実行画面の広さ", selection: $model.settings.panelPercent) {
-                Text("せまい").tag(40)
-                Text("ふつう").tag(50)
-                Text("広い").tag(60)
+            Picker(L("実行画面の広さ", "Output area size"), selection: $model.settings.panelPercent) {
+                Text(L("せまい", "Small")).tag(40)
+                Text(L("ふつう", "Medium")).tag(50)
+                Text(L("広い", "Large")).tag(60)
             }
-            Toggle("終了後もゲーム画面を残す", isOn: $model.settings.keepScreen)
-            Picker("大きいゲーム画面の後ろの暗さ", selection: $model.settings.dim) {
-                Text("うすい").tag(30)
-                Text("ふつう").tag(60)
-                Text("こい").tag(85)
-                Text("真っ黒").tag(100)
+            Toggle(L("終了後もゲーム画面を残す", "Keep game screen after finish"), isOn: $model.settings.keepScreen)
+            Picker(L("大きいゲーム画面の後ろの暗さ", "Dimming behind large screen"), selection: $model.settings.dim) {
+                Text(L("うすい", "Light")).tag(30)
+                Text(L("ふつう", "Medium")).tag(60)
+                Text(L("こい", "Dark")).tag(85)
+                Text(L("真っ黒", "Black")).tag(100)
             }
-            Picker("大きい画面の停止ボタンの場所", selection: $model.settings.stopCorner) {
-                Text("右上").tag("topRight")
-                Text("左上").tag("topLeft")
-                Text("右下").tag("bottomRight")
-                Text("左下").tag("bottomLeft")
+            Picker(L("大きい画面の停止ボタンの場所", "Stop button position"), selection: $model.settings.stopCorner) {
+                Text(L("右上", "Top right")).tag("topRight")
+                Text(L("左上", "Top left")).tag("topLeft")
+                Text(L("右下", "Bottom right")).tag("bottomRight")
+                Text(L("左下", "Bottom left")).tag("bottomLeft")
             }
-            Picker("止まらないとき、強制停止までの時間", selection: $model.settings.stopDelay) {
-                ForEach([2, 3, 5, 10], id: \.self) { Text("\($0)秒").tag($0) }
+            Picker(L("止まらないとき、強制停止までの時間", "Force stop after"), selection: $model.settings.stopDelay) {
+                ForEach([2, 3, 5, 10], id: \.self) { Text(L("\($0)秒", "\($0) s")).tag($0) }
             }
         }
     }
 
     private var deviceSection: some View {
-        Section("振動と傾き") {
-            Toggle("振動を使う", isOn: $model.settings.vibration)
-            Picker("振動の強さ", selection: $model.settings.vibrationPower) {
+        Section(L("振動と傾き", "Vibration and motion")) {
+            Toggle(L("振動を使う", "Use vibration"), isOn: $model.settings.vibration)
+            Picker(L("振動の強さ", "Vibration strength"), selection: $model.settings.vibrationPower) {
                 ForEach([25, 50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
             }
-            Toggle("傾きを使う間、画面の向きを固定する", isOn: $model.settings.lockRotation)
-            Toggle("傾きを使う間、画面を暗くしない", isOn: $model.settings.keepAwake)
+            Toggle(L("傾きを使う間、画面の向きを固定する", "Lock rotation while using motion"), isOn: $model.settings.lockRotation)
+            Toggle(L("傾きを使う間、画面を暗くしない", "Keep screen on while using motion"), isOn: $model.settings.keepAwake)
         }
     }
 
     private var colorSection: some View {
-        Section("色") {
-            Picker("テーマ", selection: themeBinding) {
-                ForEach(Theme.names, id: \.self) { Text($0).tag($0) }
+        Section(L("色", "Colors")) {
+            Picker(L("テーマ", "Theme"), selection: themeBinding) {
+                ForEach(Theme.names, id: \.self) { Text(Theme.title($0)).tag($0) }
             }
             ForEach(Theme.editable) { entry in
                 ColorPicker(entry.label, selection: colorBinding(entry.id), supportsOpacity: false)
             }
-            Button("色をテーマの初期値に戻す") { model.settings.colors = [:] }
+            Button(L("色をテーマの初期値に戻す", "Reset colors to theme")) { model.settings.colors = [:] }
         }
     }
 

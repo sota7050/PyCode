@@ -1,6 +1,11 @@
 import SwiftUI
 import WebKit
 
+struct Plot: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
 // Pythonの実行とゲーム画面。ここだけはWeb表示の部品(WKWebView)を使う
 @MainActor
 final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
@@ -11,6 +16,10 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
     @Published var showPanel = false
     @Published var hasScreen = false    // pygameの画面を出しているか
     @Published var output = ""
+    @Published var plots: [Plot] = []      // plt.show() で作ったグラフ
+    @Published var showPlots = false
+    private var pendingOutput = ""         // 届いて、まだ画面に出していない文字
+    private var outputTask: Task<Void, Never>?
 
     // 作り直した回数。変わると、画面の部品も入れかわる
     @Published var generation = 0
@@ -73,18 +82,42 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
     // プログラムがファイルを変えたときに呼ぶ
     var onFiles: (([[String]]) -> Void)?
 
+    // 届いた文字は、少しだけまとめて画面に出す(1回ずつ描き直すと重いため)。
+    // この待ち時間はアプリ側のものなので、Pythonが計算中でも進む
+    private func receive(_ text: String) {
+        pendingOutput += text
+        if pendingOutput.utf8.count > 100_000 { pendingOutput = String(pendingOutput.suffix(20000)) }
+        if outputTask != nil { return }
+        outputTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            if !Task.isCancelled { self?.flushOutput() }
+        }
+    }
+
+    private func flushOutput() {
+        outputTask?.cancel()
+        outputTask = nil
+        if pendingOutput.isEmpty { return }
+        output = String((output + pendingOutput).suffix(20000))
+        pendingOutput = ""
+    }
+
     func note(_ text: String) {
+        flushOutput()
         output = String((output + text + "\n").suffix(20000))
         showPanel = true
     }
 
     // 開始・終了のお知らせに使う設定
     private func messageOptions(name: String) -> [String: Any] {
-        ["name": name, "start": settings.startMessage, "versions": settings.startVersions,
+        ["lang": Lang.code, "name": name, "start": settings.startMessage, "versions": settings.startVersions,
          "showName": settings.startName, "time": settings.startTime, "endTime": settings.endTime]
     }
 
     func run(_ source: String, name: String, project: [String: Any]? = nil) {
+        flushOutput()
+        plots = []
+        showPlots = false
         if settings.clearOnRun {
             output = ""
         } else if !output.isEmpty {
@@ -152,6 +185,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
 
     // 実行する部分(Web画面)を捨てて、新しく作り直す
     private func forceStop() {
+        flushOutput()
         haptics.stop()
         stopMotion()
         let old = webView
@@ -168,7 +202,8 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         webView = Runner.makeWebView()
         setUpWebView()
         generation += 1
-        note("--- 返事がないので、強制的に停止しました。次の実行の準備をしています ---")
+        note(L("--- 返事がないので、強制的に停止しました。次の実行の準備をしています ---",
+               "--- No response, so the program was forced to stop. Getting ready for the next run ---"))
     }
 
     func complete(source: String, base: String, prefix: String,
@@ -209,7 +244,13 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
             failed = true
             showPanel = true
         case "out":
-            output = String((output + value).suffix(20000))
+            receive(value)
+        case "plot":
+            if let data = Data(base64Encoded: value), let image = UIImage(data: data) {
+                plots.append(Plot(image: image))
+                if plots.count > 20 { plots.removeFirst() }   // 多すぎるときは古いものから消す
+                showPlots = true
+            }
         case "screen":
             showPanel = true
             hasScreen = true
@@ -231,10 +272,11 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
                 do {
                     try haptics.play(adjusted)
                 } catch {
-                    note("振動できませんでした: " + error.localizedDescription)
+                    note(L("振動できませんでした: ", "Could not vibrate: ") + error.localizedDescription)
                 }
             }
         case "done":
+            flushOutput()
             // 停止ボタンで止めたときは、振動も止める
             if stopRequested { haptics.stop() }
             stopMotion()
@@ -254,7 +296,9 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         running = false
         fullScreen = false
         hasScreen = false
-        output += "実行する部分が止まったため、読み込み直します。\n"
+        flushOutput()
+        output += L("実行する部分が止まったため、読み込み直します。\n",
+                    "The Python engine stopped, so it is loading again.\n")
         load()
     }
 
@@ -275,7 +319,7 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         guard let top = Dialog.topController() else { completionHandler(nil); return }
         let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: L("キャンセル", "Cancel"), style: .cancel) { _ in completionHandler(nil) })
         alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
             completionHandler(alert?.textFields?.first?.text)
         })

@@ -5,6 +5,18 @@ struct Completion: Identifiable {
     let name: String
     let kind: String
     var id: String { name }
+
+    // 候補の種類を、選ばれている言葉で表す
+    var kindTitle: String {
+        switch kind {
+        case "関数": return L("関数", "function")
+        case "属性": return L("属性", "attribute")
+        case "キーワード": return L("キーワード", "keyword")
+        case "組み込み": return L("組み込み", "built-in")
+        case "このコード内": return L("このコード内", "in this code")
+        default: return kind
+        }
+    }
 }
 
 // MARK: - エディタと補完の一覧をつなぐ
@@ -105,7 +117,7 @@ struct FindBar: View {
 
     private var findRow: some View {
         HStack(spacing: 4) {
-            field("検索", text: $bridge.query)
+            field(L("検索", "Find"), text: $bridge.query)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit {
@@ -122,21 +134,21 @@ struct FindBar: View {
                     .background(bridge.matchCase ? settings.color("func").opacity(0.3) : Color.clear)
                     .cornerRadius(6)
             }
-            .accessibilityLabel("大文字と小文字を区別する")
-            small("chevron.up", "前を検索") { bridge.coordinator?.step(-1) }
+            .accessibilityLabel(L("大文字と小文字を区別する", "Match case"))
+            small("chevron.up", L("前を検索", "Previous")) { bridge.coordinator?.step(-1) }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-            small("chevron.down", "次を検索") { bridge.coordinator?.step(1) }
+            small("chevron.down", L("次を検索", "Next")) { bridge.coordinator?.step(1) }
                 .keyboardShortcut("g", modifiers: .command)
-            small("xmark", "検索を閉じる") { bridge.closeFind() }
+            small("xmark", L("検索を閉じる", "Close search")) { bridge.closeFind() }
                 .keyboardShortcut(.cancelAction)
         }
     }
 
     private var replaceRow: some View {
         HStack(spacing: 8) {
-            field("置換後の文字", text: $bridge.replacement)
-            Button("置換") { bridge.coordinator?.replaceOne() }
-            Button("すべて置換") { bridge.coordinator?.replaceAll() }
+            field(L("置換後の文字", "Replace with"), text: $bridge.replacement)
+            Button(L("置換", "Replace")) { bridge.coordinator?.replaceOne() }
+            Button(L("すべて置換", "Replace All")) { bridge.coordinator?.replaceAll() }
         }
         .font(.subheadline)
     }
@@ -205,7 +217,7 @@ struct CompletionList: View {
             HStack {
                 Text(item.name).font(.system(size: 15, design: .monospaced)).lineLimit(1)
                 Spacer()
-                Text(item.kind).font(.caption).foregroundColor(settings.color("comment"))
+                Text(item.kindTitle).font(.caption).foregroundColor(settings.color("comment"))
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
@@ -316,8 +328,16 @@ final class KeyBar: UIInputView {
         ("⇥", "\t"), (":", ":"), ("(", "("), (")", ")"), ("\"", "\""), ("'", "'"), ("=", "="),
         ("_", "_"), ("[", "["), ("]", "]"), (".", "."), (",", ","), ("#", "#"),
         ("+", "+"), ("-", "-"), ("*", "*"), ("/", "/"), ("<", "<"), (">", ">"), ("{", "{"), ("}", "}"),
-        ("元に戻す", "undo"),
     ]
+
+    private var undoButton: UIButton?
+    private var closeButton: UIButton?
+
+    // ボタンの文字を、選ばれている言葉にする
+    func updateTitles() {
+        undoButton?.configuration?.title = L("元に戻す", "Undo")
+        closeButton?.configuration?.title = L("閉じる", "Done")
+    }
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 375, height: 46), inputViewStyle: .keyboard)
@@ -330,8 +350,12 @@ final class KeyBar: UIInputView {
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
             row.addArrangedSubview(button)
         }
+        let undo = make(title: L("元に戻す", "Undo"), fontSize: 15) { [weak self] in self?.onPress?("undo") }
+        undoButton = undo
+        row.addArrangedSubview(undo)
         // キーボードを閉じるボタンは、いつも右はしに出す
-        let close = make(title: "閉じる", fontSize: 13) { [weak self] in self?.onPress?("close") }
+        let close = make(title: L("閉じる", "Done"), fontSize: 13) { [weak self] in self?.onPress?("close") }
+        closeButton = close
         for view in [scroll, row, close] { view.translatesAutoresizingMaskIntoConstraints = false }
         scroll.addSubview(row)
         addSubview(scroll)
@@ -728,6 +752,7 @@ struct CodeEditor: UIViewRepresentable {
             version = newVersion
             settings = newSettings
             isPython = newPython
+            keyBar?.updateTitles()
 
             view.backgroundColor = settings.uiColor("bg")
             view.tintColor = settings.uiColor("func")
@@ -903,7 +928,7 @@ struct CodeEditor: UIViewRepresentable {
         private func showStatus() {
             let status: String
             if bridge.query.isEmpty { status = "" }
-            else if matches.isEmpty { status = "なし" }
+            else if matches.isEmpty { status = L("なし", "None") }
             else { status = "\(matchIndex + 1)/\(matches.count)" }
             DispatchQueue.main.async { [weak self] in
                 if self?.bridge.findStatus != status { self?.bridge.findStatus = status }
@@ -974,7 +999,7 @@ struct CodeEditor: UIViewRepresentable {
             let value = result as String
             replace(whole, with: value, cursor: whole.location, suggestAfter: false)
             typed = false
-            DispatchQueue.main.async { [weak self] in self?.bridge.findStatus = "\(count)件置換" }
+            DispatchQueue.main.async { [weak self] in self?.bridge.findStatus = L("\(count)件置換", "\(count) replaced") }
         }
 
         func endFind() {

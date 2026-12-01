@@ -13,8 +13,38 @@ body { display: flex; justify-content: center; align-items: center; }
 <canvas id="canvas" tabindex="0" width="400" height="300"></canvas>
 
 <script type="text/plain" id="runner">
-import ast, asyncio, inspect, json, math, os, platform, sys, time, traceback, types
+import ast, asyncio, inspect, io, json, math, os, platform, sys, time, traceback, types
 import pyodide
+import js
+
+_lang = "ja"
+
+def T(ja, en):
+    # 選ばれている言葉の方を返す
+    return ja if _lang == "ja" else en
+
+class _Output(io.TextIOBase):
+    # print した文字を、その場でアプリへ渡す
+    # (重いくり返しの途中はタイマーが動かないので、ためて後で送ることはしない)
+    encoding = "utf-8"
+    errors = "replace"
+
+    def writable(self):
+        return True
+
+    def write(self, text):
+        if not isinstance(text, str):
+            raise TypeError("write() argument must be str, not " + type(text).__name__)
+        if text:
+            js.writeOut(text)
+        return len(text)
+
+sys.stdout = _Output()
+sys.stderr = _Output()
+
+# matplotlib の plt.show() は、グラフを画像にしてアプリへ渡す
+os.environ["MPLBACKEND"] = "module://editor_backend"
+sys.path.append("/home/editor_lib")
 
 def enter_project(folder):
     # プログラムがあるフォルダーを「今いる場所」にする
@@ -115,7 +145,7 @@ def _make_freetype(pygame):
             else:
                 self._source = os.path.abspath(self.path)
                 if not os.path.isfile(self._source):
-                    raise FileNotFoundError(2, "フォントのファイルがありません", self.path)
+                    raise FileNotFoundError(2, T("フォントのファイルがありません", "Font file not found"), self.path)
             self.name = os.path.splitext(os.path.basename(self.path))[0]
             self.size = size
             self.resolution = resolution or state["resolution"]
@@ -134,7 +164,7 @@ def _make_freetype(pygame):
             if isinstance(size, (tuple, list)):
                 size = size[1] or size[0]
             if size <= 0:
-                raise ValueError("文字の大きさ(size)を指定してください")
+                raise ValueError(T("文字の大きさ(size)を指定してください", "Please give a font size"))
             style = self.style if style == 255 else style
             pixels = max(1, round(size * self.resolution / 72))
             key = (pixels, style)
@@ -242,9 +272,10 @@ def _make_haptics():
 
     def number(name, value, low, high):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise TypeError(f"{name} には数を指定してください")
+            raise TypeError(T(f"{name} には数を指定してください", f"{name} must be a number"))
         if not low <= value <= high:
-            raise ValueError(f"{name} は {low}～{high} の数にしてください(指定された値: {value})")
+            raise ValueError(T(f"{name} は {low}～{high} の数にしてください(指定された値: {value})",
+                               f"{name} must be between {low} and {high} (got {value})"))
         return float(value)
 
     def is_supported():
@@ -257,13 +288,14 @@ def _make_haptics():
         if steps and not is_supported():
             if not state["told"]:
                 state["told"] = True
-                print("(この端末はバイブに対応していないので、振動しません)")
+                print(T("(この端末はバイブに対応していないので、振動しません)",
+                        "(This device does not support vibration)"))
             return
         js.sendHaptic(json.dumps(steps))
 
     def event(start, seconds, strength, sharpness):
-        return [number("始める時刻", start, 0, 60), number("seconds(長さ)", seconds, 0, 30),
-                number("strength(強さ)", strength, 0, 1), number("sharpness(するどさ)", sharpness, 0, 1)]
+        return [number(T("始める時刻", "start time"), start, 0, 60), number(T("seconds(長さ)", "seconds"), seconds, 0, 30),
+                number(T("strength(強さ)", "strength"), strength, 0, 1), number(T("sharpness(するどさ)", "sharpness"), sharpness, 0, 1)]
 
     def vibrate(seconds=0.4, strength=1.0, sharpness=0.5):
         """seconds秒のあいだ振動する。strength(強さ)と sharpness(するどさ)は 0～1"""
@@ -280,11 +312,13 @@ def _make_haptics():
         for step in steps:
             values = tuple(step)
             if len(values) not in (3, 4):
-                raise ValueError("pattern の1つ分は (始める時刻, 長さ, 強さ) か "
-                                 "(始める時刻, 長さ, 強さ, するどさ) にしてください")
+                raise ValueError(T("pattern の1つ分は (始める時刻, 長さ, 強さ) か "
+                                   "(始める時刻, 長さ, 強さ, するどさ) にしてください",
+                                   "Each pattern step must be (start, seconds, strength) "
+                                   "or (start, seconds, strength, sharpness)"))
             result.append(event(*values) if len(values) == 4 else event(*values, 0.5))
         if len(result) > 200:
-            raise ValueError("pattern に入れられるのは200個までです")
+            raise ValueError(T("pattern に入れられるのは200個までです", "pattern can have up to 200 steps"))
         send(result)
 
     def stop():
@@ -314,7 +348,7 @@ def _make_motion():
         if not is_supported():
             if not state["told"]:
                 state["told"] = True
-                print("(この端末では傾きを調べられません)")
+                print(T("(この端末では傾きを調べられません)", "(Motion sensors are not available on this device)"))
             return
         js.sendMotion("lock" if lock_rotation else "free")
 
@@ -343,7 +377,8 @@ def _make_motion():
                 isinstance(v, (int, float)) and abs(v) <= limit for v, limit in zip(numbers, limits)):
             if not state["warned"]:
                 state["warned"] = True
-                print("(傾きセンサーから、おかしな値が届きました: %s)" % numbers)
+                print(T("(傾きセンサーから、おかしな値が届きました: %s)",
+                        "(Unexpected values from the motion sensor: %s)") % numbers)
             return state["last"]
         state["last"] = [float(v) for v in numbers]
         return state["last"]
@@ -399,6 +434,52 @@ async def __frame(shown=False):
     if _stop:
         raise _Stop
 
+async def __sleep(seconds):
+    # time.sleep の代わり。待つ間も、画面の更新と停止ボタンが働く
+    end = time.perf_counter() + seconds
+    if not 0.004 <= seconds < 1e9:   # とても短い時間や、おかしな値は、もとのままの動きにする
+        time.sleep(seconds)
+        await __frame()
+        return
+    global _last
+    while True:
+        if _stop:
+            raise _Stop
+        left = end - time.perf_counter()
+        if left <= 0:
+            break
+        await asyncio.sleep(min(left, 0.05))
+    _last = time.perf_counter()
+
+async def __delay(milliseconds):
+    # pygame.time.delay と pygame.time.wait の代わり
+    milliseconds = max(int(milliseconds), 0)
+    await __sleep(milliseconds / 1000)
+    return milliseconds
+
+def _wait_names(tree):
+    # 「待つ命令」が、このプログラムでどんな書き方になるかを調べる
+    waits = {"pygame.time.delay": "__delay", "pygame.time.wait": "__delay"}
+    stored = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+    stored |= {n.name for n in ast.walk(tree)
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "time" and (a.asname or "time") not in stored:
+                    waits[(a.asname or "time") + ".sleep"] = "__sleep"
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            for a in node.names:
+                if a.name == "sleep" and (a.asname or "sleep") not in stored:
+                    waits[a.asname or "sleep"] = "__sleep"
+    return waits
+
+def _wait_kind(call, waits):
+    # 引数を1つだけ、ふつうに書いた呼び出しなら、置きかえ先の名前を返す
+    if len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred):
+        return waits.get(_dotted(call.func))
+    return None
+
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 _COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -428,7 +509,7 @@ def _own_nodes(function):
         if not isinstance(node, _FUNCTION):
             todo.extend(ast.iter_child_nodes(node))
 
-def _choose_functions(tree):
+def _choose_functions(tree, waits):
     # def で作った関数のうち、画面を更新するものは、
     # 途中でブラウザに時間を渡せる形(async def)に自動で変える
     functions, other_names = {}, set()
@@ -461,7 +542,7 @@ def _choose_functions(tree):
         changed = False
         for name, function in allowed.items():
             if name not in chosen and any(
-                    isinstance(n, ast.Call) and (_is_frame_call(n) or
+                    isinstance(n, ast.Call) and (_is_frame_call(n) or _wait_kind(n, waits) or
                     isinstance(n.func, ast.Name) and n.func.id in chosen)
                     for n in _own_nodes(function)):
                 chosen.add(name)
@@ -494,7 +575,8 @@ def _choose_functions(tree):
         chosen -= bad
 
 class _AddFrame(ast.NodeTransformer):
-    def __init__(self, chosen, functions):
+    def __init__(self, chosen, functions, waits):
+        self.waits = waits
         self.chosen = chosen
         self.functions = functions
         self.can_wait = True
@@ -547,7 +629,11 @@ class _AddFrame(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node):
+        kind = _wait_kind(node, self.waits) if self.can_wait else None
         self.generic_visit(node)
+        if kind:
+            node.func = ast.copy_location(ast.Name(kind, ast.Load()), node.func)
+            return ast.copy_location(ast.Await(node), node)
         if self.can_wait and isinstance(node.func, ast.Name) and node.func.id in self.chosen:
             return ast.copy_location(ast.Await(node), node)
         return node
@@ -575,9 +661,10 @@ class _AddFrame(ast.NodeTransformer):
 
 def _prepare(source):
     tree = ast.parse(source, "main.py")
-    chosen = _choose_functions(tree)
+    waits = _wait_names(tree)
+    chosen = _choose_functions(tree, waits)
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
-    tree = _AddFrame(chosen, functions).visit(tree)
+    tree = _AddFrame(chosen, functions, waits).visit(tree)
     ast.fix_missing_locations(tree)
     return compile(tree, "main.py", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
 
@@ -593,27 +680,30 @@ def _versions():
 def _start_message(options, filename):
     if not options.get("start"):
         return
-    title = "▶ 実行を開始します"
+    title = T("▶ 実行を開始します", "▶ Running")
     if options.get("showName"):
-        title += "： " + str(options.get("name") or filename)
+        title += T("： ", ": ") + str(options.get("name") or filename)
     if options.get("time"):
-        title += time.strftime("（%H:%M:%S）")
+        title += time.strftime(T("（%H:%M:%S）", " (%H:%M:%S)"))
     print(title)
     if options.get("versions"):
         print(_versions())
 
 async def run_user(source, filename="main.py", has_folder=False, options="{}"):
-    global _stop, _next, _ticked, _last
+    global _stop, _next, _ticked, _last, _lang
     module = previous = None
     _stop = False
     options = json.loads(options)
+    _lang = options.get("lang", "ja")
     started = time.perf_counter()
 
-    def finished(word):
+    def finished(stopped=False):
         spent = ""
         if options.get("endTime"):
-            spent = "（実行時間 %.1f秒）" % (time.perf_counter() - started)
-        print("--- " + word + "しました" + spent + " ---")
+            seconds = time.perf_counter() - started
+            spent = T("（実行時間 %.1f秒）", " (%.1f s)") % seconds
+        word = T("停止しました", "Stopped") if stopped else T("終了しました", "Finished")
+        print("--- " + word + spent + " ---")
     sys.modules["motion"]._reset()
     _next = _last = 0.0
     _ticked = False
@@ -626,7 +716,7 @@ async def run_user(source, filename="main.py", has_folder=False, options="{}"):
         # pickleが自分で作ったクラスを見つけられるように、本物の __main__ として実行する
         module = types.ModuleType("__main__")
         env = module.__dict__
-        env.update(__frame=__frame, __file__=os.path.abspath(filename))
+        env.update(__frame=__frame, __sleep=__sleep, __delay=__delay, __file__=os.path.abspath(filename))
         previous = sys.modules.get("__main__")
         sys.modules["__main__"] = module
         code = _prepare(source)
@@ -635,19 +725,34 @@ async def run_user(source, filename="main.py", has_folder=False, options="{}"):
         result = eval(code, env)
         if inspect.isawaitable(result):
             await result
-        finished("終了")
+        finished()
     except _Stop:
-        finished("停止")
+        finished(stopped=True)
     except SystemExit:
-        finished("終了")
+        finished()
     except FileNotFoundError:
         print(traceback.format_exc())
         if not has_folder:
-            print("ヒント: ほかのファイルを使うときは、上の「作業フォルダ」ボタンで、"
-                  "このプログラムが入っているフォルダーを選んでください。")
+            print(T("ヒント: ほかのファイルを使うときは、「作業フォルダ」ボタンで、"
+                    "このプログラムが入っているフォルダーを選んでください。",
+                    "Hint: to use other files, tap \"Work Folder\" and choose "
+                    "the folder that contains this program."))
+    except ModuleNotFoundError as error:
+        print(traceback.format_exc())
+        if (error.name or "").split(".")[0] == "panda3d":
+            print(T("ヒント: panda3d は、このアプリの仕組みで動く版がないため、使えません。",
+                    "Hint: panda3d is not available because there is no version "
+                    "that works inside this app."))
     except BaseException:
         print(traceback.format_exc())
     finally:
+        # 開いたままのグラフを片付ける
+        pyplot = sys.modules.get("matplotlib.pyplot")
+        if pyplot is not None:
+            try:
+                pyplot.close("all")
+            except Exception:
+                pass
         if previous is not None:
             sys.modules["__main__"] = previous
         try:
@@ -661,8 +766,33 @@ def stop_user():
     _stop = True
 </script>
 
+<script type="text/plain" id="plotter">
+# matplotlib の表示担当。plt.show() すると、グラフを画像(PNG)にしてアプリへ渡す
+import base64, io
+from matplotlib._pylab_helpers import Gcf
+from matplotlib.backend_bases import FigureManagerBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+
+class FigureManager(FigureManagerBase):
+    @classmethod
+    def pyplot_show(cls, *, block=None):
+        import js
+        for manager in Gcf.get_all_fig_managers():
+            picture = io.BytesIO()
+            manager.canvas.figure.savefig(picture, format="png", dpi=150)
+            js.sendPlot(base64.b64encode(picture.getvalue()).decode("ascii"))
+        # plt.pause() のとき(block=False)は、グラフを残して描き足せるようにする
+        if block is not False:
+            Gcf.destroy_all()
+
+
+class FigureCanvas(FigureCanvasAgg):
+    manager_class = FigureManager
+</script>
+
 <script type="text/plain" id="completer">
-import builtins, importlib, keyword, json, re
+import builtins, importlib, keyword, json, re, sys
 
 _MODULES = {"haptics", "motion", "pygame", "math", "random", "time", "sys", "os", "asyncio", "json",
             "datetime", "collections", "itertools", "re", "string", "copy"}
@@ -681,7 +811,7 @@ def complete(source, base, prefix):
                 aliases[top] = top
         first, *rest = base.split(".")
         target = aliases.get(first)
-        if target and target.split(".")[0] in _MODULES:
+        if target and (target.split(".")[0] in _MODULES or target in sys.modules):
             try:
                 obj = importlib.import_module(target)
                 for part in rest:
@@ -716,18 +846,28 @@ def complete(source, base, prefix):
 const $ = id => document.getElementById(id);
 const send = (type, value) => window.webkit.messageHandlers.runner.postMessage({ type, value: value ?? "" });
 
-// 出力はまとめて送る(1行ずつ送ると重くなるため)
-let waiting = "", timer = 0;
+// 出力は、その場ですぐにアプリへ送る。Pythonが重い計算をしている間はタイマーが動かないため。
+// ただし、ものすごい勢いで出力されるときだけ、少しまとめて送る
+let waiting = "", timer = 0, lastSent = 0, windowStart = 0, count = 0;
 function flush() {
   clearTimeout(timer);
   timer = 0;
-  if (waiting) send("out", waiting);
+  if (!waiting) return;
+  send("out", waiting);
   waiting = "";
+  lastSent = performance.now();
 }
-function log(text) {
-  waiting = (waiting + text + "\n").slice(-20000);
-  if (!timer) timer = setTimeout(flush, 50);
+function write(text) {
+  waiting = (waiting + text).slice(-20000);
+  const now = performance.now();
+  if (now - windowStart > 100) { windowStart = now; count = 0; }
+  if (++count <= 200 || now - lastSent >= 50) flush();
+  else if (!timer) timer = setTimeout(flush, 50);
 }
+function log(text) { write(text + "\n"); }
+window.writeOut = write;
+window.sendPlot = value => send("plot", value);
+let lang = "ja";
 
 // ---- ゲーム画面の大きさ ----
 let layout = { panelW: 400, panelH: 400, appW: 1180, appH: 776 };
@@ -755,7 +895,9 @@ window.prepareScreen = (w, h, forceFull) => {
   const wide = layout.appW >= layout.appH;
   const maxW = wide ? long : short, maxH = wide ? short : long;
   if (w > maxW || h > maxH)
-    return `画面サイズ ${w}×${h} は大きすぎます。今の向きでは ${maxW}×${maxH} までにしてください。`;
+    return lang === "ja"
+      ? `画面サイズ ${w}×${h} は大きすぎます。今の向きでは ${maxW}×${maxH} までにしてください。`
+      : `Screen size ${w}x${h} is too large. In this orientation the limit is ${maxW}x${maxH}.`;
   game = { w, h };
   full = forceFull || w > layout.panelW - 16 || h > layout.panelH - 16;
   $("canvas").style.visibility = "visible";
@@ -772,6 +914,8 @@ async function start() {
     py._api._skip_unwind_fatal_error = true;
     py.canvas.setCanvas2D($("canvas"));
     await py.loadPackage("pygame-ce", { messageCallback: () => {} });
+    py.FS.mkdirTree("/home/editor_lib");
+    py.FS.writeFile("/home/editor_lib/editor_backend.py", $("plotter").textContent);
     py.runPython($("runner").textContent);
     const runUser = py.globals.get("run_user");
     const stopUser = py.globals.get("stop_user");
@@ -838,7 +982,29 @@ async function start() {
     const complete = space.get("complete");
     window.completeCode = (source, base, prefix) => complete(source, base, prefix);
     window.stopCode = () => stopUser();
+    // import に書かれた部品(NumPy など)を、アプリの中から読み込む
+    async function loadLibraries(sources) {
+      let told = false;
+      const options = {
+        messageCallback: () => {
+          if (told) return;
+          told = true;
+          log(lang === "ja" ? "(ライブラリを読み込んでいます。初回は少し時間がかかります…)"
+                            : "(Loading libraries. The first time may take a moment...)");
+        },
+        errorCallback: text => log(String(text)),
+      };
+      for (let text of sources) {
+        // pygame の一部の機能は、NumPy が必要
+        if (/\b(surfarray|sndarray|pixelcopy)\b/.test(text)) {
+          try { await py.loadPackage("numpy", options); } catch (e) { log(String(e)); }
+        }
+        // 書きまちがいがあるファイルは、実行するときにエラーが表示されるので、ここでは無視する
+        try { await py.loadPackagesFromImports(text, options); } catch (e) {}
+      }
+    }
     window.runCode = async (source, project, options) => {
+      lang = (options && options.lang) || "ja";
       $("canvas").focus();
       window.motionData = null;
       let folder = "", timer = 0;
@@ -851,7 +1017,13 @@ async function start() {
           enterProject(folder);
           timer = setInterval(() => { try { sync(false); } catch (e) { log(String(e)); } }, 2000);
         }
-        await py.loadPackagesFromImports(source, { messageCallback: () => {} }).catch(() => {});
+        const sources = [source];
+        if (project) {
+          // 作業フォルダーの中の、ほかの .py が使う部品も調べる
+          for (const [path, data] of project.files)
+            if (path.endsWith(".py")) sources.push(new TextDecoder().decode(toBytes(data)));
+        }
+        await loadLibraries(sources);
         await runUser(source, project ? project.script.split("/").pop() : "main.py", !!project,
                       JSON.stringify(options || {}));
       } catch (e) {

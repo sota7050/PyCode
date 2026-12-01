@@ -1,6 +1,23 @@
 import SwiftUI
 import UIKit
 
+// MARK: - 表示する言葉
+
+enum Lang {
+    static var code = "ja"     // 今使っている言葉("ja" か "en")
+
+    // "system" なら、iPhoneやiPadで設定されている言葉に合わせる(日本語以外は英語)
+    static func resolve(_ choice: String) -> String {
+        if choice == "ja" || choice == "en" { return choice }
+        return (Locale.preferredLanguages.first ?? "en").hasPrefix("ja") ? "ja" : "en"
+    }
+}
+
+// 選ばれている言葉の方を返す
+func L(_ ja: String, _ en: String) -> String {
+    Lang.code == "en" ? en : ja
+}
+
 // MARK: - 色と設定
 
 enum Theme {
@@ -21,21 +38,38 @@ enum Theme {
                   "comment": "#6a9955", "type": "#dcdcaa", "variable": "#f47a7a", "self": "#f44747"]
     ]
 
+    static func title(_ name: String) -> String {
+        switch name {
+        case "ライト": return L("ライト", "Light")
+        case "Monokai風": return L("Monokai風", "Monokai style")
+        case "ブラック": return L("ブラック", "Black")
+        default: return name
+        }
+    }
+
     struct Item: Identifiable {
         let id: String
         let label: String
     }
 
-    static let editable: [Item] = [
-        Item(id: "bg", label: "背景"), Item(id: "fg", label: "ふつうの文字"),
-        Item(id: "keyword", label: "キーワード（if など）"), Item(id: "string", label: "文字列"),
-        Item(id: "variable", label: "変数"), Item(id: "type", label: "モジュール名・クラス名"),
-        Item(id: "number", label: "数字"), Item(id: "func", label: "関数・「.」の後ろ・ボタン"),
-        Item(id: "builtin", label: "組み込み・記号"), Item(id: "comment", label: "コメント")
-    ]
+    static var editable: [Item] {
+        [
+            Item(id: "bg", label: L("背景", "Background")),
+            Item(id: "fg", label: L("ふつうの文字", "Plain text")),
+            Item(id: "keyword", label: L("キーワード（if など）", "Keywords (if, ...)")),
+            Item(id: "string", label: L("文字列", "Strings")),
+            Item(id: "variable", label: L("変数", "Variables")),
+            Item(id: "type", label: L("モジュール名・クラス名", "Module and class names")),
+            Item(id: "number", label: L("数字", "Numbers")),
+            Item(id: "func", label: L("関数・「.」の後ろ・ボタン", "Functions, attributes, buttons")),
+            Item(id: "builtin", label: L("組み込み・記号", "Built-ins and symbols")),
+            Item(id: "comment", label: L("コメント", "Comments"))
+        ]
+    }
 }
 
 struct AppSettings: Codable, Equatable {
+    var language = "system"     // "system" / "ja" / "en"
     var theme = "One Dark Pro Flat"
     var colors: [String: String] = [:]
     var size = 16
@@ -77,6 +111,7 @@ struct AppSettings: Codable, Equatable {
     // 前の版の設定に足りない項目があっても読めるようにする
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        language = (try? c.decode(String.self, forKey: .language)) ?? language
         theme = (try? c.decode(String.self, forKey: .theme)) ?? theme
         colors = (try? c.decode([String: String].self, forKey: .colors)) ?? colors
         size = (try? c.decode(Int.self, forKey: .size)) ?? size
@@ -207,9 +242,25 @@ final class AppModel: ObservableObject {
     @Published var textVersion = 0   // 外から内容を変えたときに増やす
     @Published var settings = AppSettings() {
         didSet {
+            Lang.code = Lang.resolve(settings.language)
             runner.settings = settings
             saveSettings()
         }
+    }
+
+    // 初めて開いたときは、操作説明を出す
+    @Published var showGuide = !UserDefaults.standard.bool(forKey: "guideDone")
+
+    func finishGuide() {
+        UserDefaults.standard.set(true, forKey: "guideDone")
+        showGuide = false
+    }
+
+    // ヒントの例を、新しいタブで開く
+    func addExample(_ code: String) {
+        var number = 1
+        while tabs.contains(where: { $0.name == "example\(number).py" }) { number += 1 }
+        add(EditorTab(name: "example\(number).py", text: code + "\n"))
     }
 
     let runner = Runner()
@@ -247,16 +298,18 @@ final class AppModel: ObservableObject {
             activeKey = tab.key
         }
         runner.settings = settings
+        Lang.code = Lang.resolve(settings.language)
     }
 
     func chooseFolder() {
         Task {
             do {
                 if let name = try await files.chooseFolder() {
-                    await Dialog.notify("作業フォルダー「\(name)」を登録しました。この中の .py ファイルを開いて実行すると、同じフォルダーのファイルを使えます。")
+                    await Dialog.notify(L("作業フォルダー「\(name)」を登録しました。この中の .py ファイルを開いて実行すると、同じフォルダーのファイルを使えます。",
+                                          "\"\(name)\" is now a work folder. When you run a .py file inside it, the program can use the other files in that folder."))
                 }
             } catch {
-                await Dialog.notify("フォルダーを登録できませんでした。\n" + error.localizedDescription)
+                await Dialog.notify(L("フォルダーを登録できませんでした。\n", "Could not add the folder.\n") + error.localizedDescription)
             }
         }
     }
@@ -318,12 +371,13 @@ final class AppModel: ObservableObject {
         busyDialog = true
         Task {
             defer { busyDialog = false }
-            guard let input = await Dialog.prompt("新しいファイルの名前（例：game.py）", value: "untitled.py")
+            guard let input = await Dialog.prompt(L("新しいファイルの名前（例：game.py）", "Name of the new file (e.g. game.py)"),
+                                                value: "untitled.py")
             else { return }
             let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
             if name.isEmpty { return }
             if name.contains("/") || name.contains(":") {
-                await Dialog.notify("名前に / や : は使えません。")
+                await Dialog.notify(L("名前に / や : は使えません。", "A name cannot contain / or :"))
                 return
             }
             add(EditorTab(name: name, text: ""))
@@ -334,7 +388,8 @@ final class AppModel: ObservableObject {
         Task {
             guard let first = index(key) else { return }
             if tabs[first].isDirty {
-                let ok = await Dialog.ask("「\(tabs[first].name)」の変更はファイルに保存されていません。保存せずに閉じますか？")
+                let ok = await Dialog.ask(L("「\(tabs[first].name)」の変更はファイルに保存されていません。保存せずに閉じますか？",
+                                           "Changes to \"\(tabs[first].name)\" are not saved to a file. Close without saving?"))
                 if !ok { return }
             }
             guard let i = index(key) else { return }
@@ -352,7 +407,7 @@ final class AppModel: ObservableObject {
             for result in await files.open() {
                 switch result {
                 case .failure(let error):
-                    await Dialog.notify("ファイルを開けませんでした。\n" + error.localizedDescription)
+                    await Dialog.notify(L("ファイルを開けませんでした。\n", "Could not open the file.\n") + error.localizedDescription)
                 case .success(let file):
                     if let i = tabs.firstIndex(where: { $0.fileId == file.id }) {
                         if !tabs[i].isDirty { apply(file, at: i) }
@@ -410,7 +465,8 @@ final class AppModel: ObservableObject {
             if let fileId = tab.fileId, !asNew {
                 var done = try files.write(fileId, text: data, expected: tab.disk ?? "", force: false)
                 if !done {
-                    if await Dialog.ask("「\(tab.name)」は、ほかの場所で変更されています。今の内容で上書きしますか？") {
+                    if await Dialog.ask(L("「\(tab.name)」は、ほかの場所で変更されています。今の内容で上書きしますか？",
+                                       "\"\(tab.name)\" was changed somewhere else. Overwrite it with this text?")) {
                         done = try files.write(fileId, text: data, expected: "", force: true)
                     } else {
                         paused.insert(key)
@@ -440,9 +496,10 @@ final class AppModel: ObservableObject {
         } catch {
             paused.insert(key)
             if !asNew && tab.fileId != nil {
-                retryAsNew = await Dialog.ask("「\(tab.name)」を保存できませんでした。\n\(error.localizedDescription)\n別の場所に保存しますか？")
+                retryAsNew = await Dialog.ask(L("「\(tab.name)」を保存できませんでした。\n\(error.localizedDescription)\n別の場所に保存しますか？",
+                                             "Could not save \"\(tab.name)\".\n\(error.localizedDescription)\nSave it somewhere else?"))
             } else {
-                await Dialog.notify("保存できませんでした。内容はタブに残っています。\n" + error.localizedDescription)
+                await Dialog.notify(L("保存できませんでした。内容はタブに残っています。\n", "Could not save. Your text is still in the tab.\n") + error.localizedDescription)
             }
         }
 
@@ -500,7 +557,7 @@ final class AppModel: ObservableObject {
             }
             runner.onFiles = { [weak self] changes in self?.writeBack(changes) }
             runner.run(tab.text, name: tab.name, project: project?.message)
-            if let problem { runner.note("作業フォルダーを使えません: " + problem) }
+            if let problem { runner.note(L("作業フォルダーを使えません: ", "Cannot use the work folder: ") + problem) }
         }
     }
 }
@@ -539,7 +596,7 @@ enum Dialog {
         guard let top = topController() else { return false }
         let answer = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in done.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: L("キャンセル", "Cancel"), style: .cancel) { _ in done.resume(returning: false) })
             alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume(returning: true) })
             top.present(alert, animated: true)
         }
@@ -556,7 +613,7 @@ enum Dialog {
                 $0.autocapitalizationType = .none
                 $0.autocorrectionType = .no
             }
-            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in done.resume(returning: nil) })
+            alert.addAction(UIAlertAction(title: L("キャンセル", "Cancel"), style: .cancel) { _ in done.resume(returning: nil) })
             alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
                 done.resume(returning: alert?.textFields?.first?.text)
             })
