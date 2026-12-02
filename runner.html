@@ -7,10 +7,12 @@
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
 body { display: flex; justify-content: center; align-items: center; }
 #canvas { width: var(--gw, 400px) !important; height: var(--gh, 300px) !important; flex: none; touch-action: none; outline: 0; background: #000; visibility: hidden; }
+#frozen { position: fixed; left: 50%; top: 50%; width: var(--gw, 400px); height: var(--gh, 300px); transform: translate(-50%, -50%); pointer-events: none; display: none; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0" width="400" height="300"></canvas>
+<canvas id="frozen" width="400" height="300"></canvas>
 
 <script type="text/plain" id="runner">
 import ast, asyncio, inspect, io, json, math, os, platform, sys, time, traceback, types
@@ -262,6 +264,17 @@ def _install(pygame):
 
     _make_freetype(pygame)
     _install_touch(pygame)
+
+    def keep_last_picture(function):
+        def wrapper(*args, **kwargs):
+            try:
+                js.snapshotScreen()
+            except Exception:
+                pass
+            return function(*args, **kwargs)
+        return wrapper
+    pygame.quit = keep_last_picture(pygame.quit)
+    pygame.display.quit = keep_last_picture(pygame.display.quit)
     pygame.display.set_mode = set_mode
     pygame.time.Clock = _Clock
     pygame._editor_ready = True
@@ -1039,6 +1052,19 @@ function fitCanvas() {
 window.addEventListener("resize", fitCanvas);
 new ResizeObserver(fitCanvas).observe(document.body);
 // Pythonの set_mode から呼ばれる。問題があれば説明の文を返す
+// 終わったあとも、最後に映っていた画面を残す(pygame.quit で消えるため、その前に写しを取る)
+let screenUsed = false;
+window.snapshotScreen = () => {
+  const canvas = $("canvas"), copy = $("frozen");
+  if (!screenUsed || copy.style.display === "block") return;
+  try {
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    copy.getContext("2d").drawImage(canvas, 0, 0);
+    copy.style.display = "block";
+  } catch (e) {}
+};
+const clearFrozen = () => { $("frozen").style.display = "none"; screenUsed = false; };
 window.prepareScreen = (w, h, forceFull) => {
   const ratio = window.devicePixelRatio || 1;
   const long = Math.round(Math.max(screen.width, screen.height) * ratio);
@@ -1049,6 +1075,8 @@ window.prepareScreen = (w, h, forceFull) => {
     return lang === "ja"
       ? `画面サイズ ${w}×${h} は大きすぎます。今の向きでは ${maxW}×${maxH} までにしてください。`
       : `Screen size ${w}x${h} is too large. In this orientation the limit is ${maxW}x${maxH}.`;
+  clearFrozen();
+  screenUsed = true;
   game = { w, h };
   full = forceFull || w > layout.panelW - 16 || h > layout.panelH - 16;
   $("canvas").style.visibility = "visible";
@@ -1156,6 +1184,7 @@ async function start() {
     }
     window.runCode = async (source, project, options) => {
       lang = (options && options.lang) || "ja";
+      clearFrozen();
       $("canvas").focus();
       window.motionData = null;
       let folder = "", timer = 0;

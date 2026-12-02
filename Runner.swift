@@ -346,14 +346,67 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
     }
 }
 
+// ゲーム画面を入れる箱。指でさわっている間は、まわりのスクロールを止めて、
+// ゲームの操作(なぞる・ドラッグ)がスクロールに取られないようにする
+final class RunnerBox: UIView, UIGestureRecognizerDelegate {
+    private weak var frozenScroll: UIScrollView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let touch = UILongPressGestureRecognizer(target: self, action: #selector(touched(_:)))
+        touch.minimumPressDuration = 0
+        touch.allowableMovement = .greatestFiniteMagnitude
+        touch.cancelsTouchesInView = false
+        touch.delaysTouchesBegan = false
+        touch.delaysTouchesEnded = false
+        touch.delegate = self
+        addGestureRecognizer(touch)
+    }
+
+    required init?(coder: NSCoder) { fatalError("使いません") }
+
+    @objc private func touched(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            var view = superview
+            while let current = view, !(current is UIScrollView) { view = current.superview }
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled {
+                scroll.isScrollEnabled = false
+                frozenScroll = scroll
+            }
+        case .ended, .cancelled, .failed:
+            release()
+        default:
+            break
+        }
+    }
+
+    private func release() {
+        frozenScroll?.isScrollEnabled = true
+        frozenScroll = nil
+    }
+
+    override func removeFromSuperview() {
+        release()
+        super.removeFromSuperview()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
 struct RunnerView: UIViewRepresentable {
     let runner: Runner
     let generation: Int
 
     func makeUIView(context: Context) -> UIView {
-        let box = UIView()
+        let box = RunnerBox()
         place(in: box)
         return box
+    }
+
+    static func dismantleUIView(_ box: UIView, coordinator: ()) {
+        (box as? RunnerBox)?.removeFromSuperview()
     }
 
     func updateUIView(_ box: UIView, context: Context) {

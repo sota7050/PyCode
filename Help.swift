@@ -235,7 +235,6 @@ struct HintTopicView: View {
     var body: some View {
         let topic = HintTopic.all.first { $0.id == topicID }
         let parts = topic?.parts ?? []
-        let busy = runner.running && runner.hasScreen
         GeometryReader { outer in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
@@ -248,7 +247,6 @@ struct HintTopicView: View {
                 .frame(maxWidth: .infinity)
                 .id(model.langRevision)
             }
-            .scrollDisabled(busy)     // ゲーム画面をなぞる間は、ページが動かないようにする
             .onAppear { width = outer.size.width }
             .onChange(of: outer.size.width) { width = $0 }
         }
@@ -331,9 +329,9 @@ struct HintTopicView: View {
                 .frame(height: runner.hasScreen ? box.height : 0, alignment: .top)
                 .clipped()
                 .cornerRadius(runner.hasScreen ? 8 : 0)
-            if runner.running && runner.hasScreen {
-                Text(L("実行中は、画面をなぞってもページは動きません。「停止」で止めると、動かせます。",
-                       "While running, dragging on the screen does not scroll the page. Stop it to scroll."))
+            if runner.hasScreen {
+                Text(L("ゲーム画面の上は、ゲームの操作になります。ページを動かすときは、画面の外側をなぞってください。",
+                       "Dragging on the game screen controls the game. Drag outside it to scroll the page."))
                     .font(.footnote).foregroundColor(.secondary)
             }
             Text(L("結果", "Output")).font(.caption).foregroundColor(.secondary)
