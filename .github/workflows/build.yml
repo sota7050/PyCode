@@ -57,10 +57,16 @@ jobs:
           set -euo pipefail
           APP=Payload/PyEditor.app
           cp Info.plist "$APP/"
+          # アイコン(AppIcon.png 1枚から、必要な大きさを作る)
+          test -f AppIcon.png || { echo "AppIcon.png がありません"; exit 1; }
+          for spec in 60x60@2x:120 60x60@3x:180 76x76@1x:76 76x76@2x:152 83.5x83.5@2x:167; do
+            name="${spec%%:*}"; size="${spec##*:}"
+            sips -z "$size" "$size" AppIcon.png --out "$APP/AppIcon$name.png" >/dev/null
+          done
           # アプリの名前や、許可を求める文を、日本語と英語で用意する
           mkdir -p "$APP/ja.lproj" "$APP/en.lproj"
-          printf '"CFBundleDisplayName" = "Pygameエディタ";\n"NSMotionUsageDescription" = "傾きを使うプログラムを実行するために使います。";\n"NSPhotoLibraryAddUsageDescription" = "グラフの画像を写真に保存するために使います。";\n' > "$APP/ja.lproj/InfoPlist.strings"
-          printf '"CFBundleDisplayName" = "Pygame Editor";\n"NSMotionUsageDescription" = "Used to run programs that read the device tilt.";\n"NSPhotoLibraryAddUsageDescription" = "Used to save chart images to your photos.";\n' > "$APP/en.lproj/InfoPlist.strings"
+          printf '"CFBundleDisplayName" = "PyCode";\n"NSMotionUsageDescription" = "傾きを使うプログラムを実行するために使います。";\n"NSPhotoLibraryAddUsageDescription" = "グラフの画像を写真に保存するために使います。";\n' > "$APP/ja.lproj/InfoPlist.strings"
+          printf '"CFBundleDisplayName" = "PyCode";\n"NSMotionUsageDescription" = "Used to run programs that read the device tilt.";\n"NSPhotoLibraryAddUsageDescription" = "Used to save chart images to your photos.";\n' > "$APP/en.lproj/InfoPlist.strings"
           xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.4 -parse-as-library -swift-version 5 -O *.swift -o "$APP/PyEditor"
           plutil -lint "$APP/Info.plist"
           codesign --force --sign - "$APP"
