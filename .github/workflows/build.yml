@@ -14,7 +14,7 @@ jobs:
           VER=314.0.8
           curl -fsSL -o core.tar.bz2 "https://github.com/pyodide/pyodide/releases/download/$VER/pyodide-core-$VER.tar.bz2"
           tar xjf core.tar.bz2
-          APP=Payload/PyEditor.app
+          APP=Payload/PyCode.app
           mkdir -p "$APP/www/pyodide"
           cp runner.html "$APP/www/"
           for f in pyodide.js pyodide.asm.mjs pyodide.asm.wasm python_stdlib.zip pyodide-lock.json; do
@@ -55,7 +55,7 @@ jobs:
       - name: Build app
         run: |
           set -euo pipefail
-          APP=Payload/PyEditor.app
+          APP=Payload/PyCode.app
           cp Info.plist "$APP/"
           # アイコン(AppIcon.png 1枚から、必要な大きさを作る)
           test -f AppIcon.png || { echo "AppIcon.png がありません"; exit 1; }
@@ -67,13 +67,13 @@ jobs:
           mkdir -p "$APP/ja.lproj" "$APP/en.lproj"
           printf '"CFBundleDisplayName" = "PyCode";\n"NSMotionUsageDescription" = "傾きを使うプログラムを実行するために使います。";\n"NSPhotoLibraryAddUsageDescription" = "グラフの画像を写真に保存するために使います。";\n' > "$APP/ja.lproj/InfoPlist.strings"
           printf '"CFBundleDisplayName" = "PyCode";\n"NSMotionUsageDescription" = "Used to run programs that read the device tilt.";\n"NSPhotoLibraryAddUsageDescription" = "Used to save chart images to your photos.";\n' > "$APP/en.lproj/InfoPlist.strings"
-          xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.4 -parse-as-library -swift-version 5 -O *.swift -o "$APP/PyEditor"
+          xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.4 -parse-as-library -swift-version 5 -O *.swift -o "$APP/PyCode"
           plutil -lint "$APP/Info.plist"
           codesign --force --sign - "$APP"
-          zip -qry PyEditor.ipa Payload
+          zip -qry PyCode.ipa Payload
 
       - uses: actions/upload-artifact@v7
         with:
-          name: PyEditor-ipa
-          path: PyEditor.ipa
+          name: PyCode-ipa
+          path: PyCode.ipa
           if-no-files-found: error
