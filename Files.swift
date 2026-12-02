@@ -442,6 +442,7 @@ struct FolderManagerView: View {
                 }
             }
         }
+        .id(model.langRevision)
         .navigationTitle(L("作業フォルダー", "Work folders"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { reload() }

@@ -21,18 +21,15 @@ func L(_ ja: String, _ en: String) -> String {
 // MARK: - 色と設定
 
 enum Theme {
-    static let names = ["One Dark Pro Flat", "ライト", "Monokai風", "ブラック"]
+    static let names = ["ダーク", "ライト", "ブラック"]
 
     static let all: [String: [String: String]] = [
-        "One Dark Pro Flat": ["bg": "#282c34", "fg": "#abb2bf", "keyword": "#c678dd", "string": "#98c379",
+        "ダーク": ["bg": "#282c34", "fg": "#abb2bf", "keyword": "#c678dd", "string": "#98c379",
                               "number": "#d19a66", "func": "#61afef", "builtin": "#56b6c2",
                               "comment": "#7f848e", "type": "#e5c07b", "variable": "#e06c75", "self": "#e06c75"],
         "ライト": ["bg": "#fafafa", "fg": "#383a42", "keyword": "#a626a4", "string": "#3d7f3c",
                  "number": "#986801", "func": "#2f66d0", "builtin": "#0b7285",
                  "comment": "#808189", "type": "#a36f00", "variable": "#ca3e35", "self": "#ca3e35"],
-        "Monokai風": ["bg": "#272822", "fg": "#f8f8f2", "keyword": "#f92672", "string": "#e6db74",
-                     "number": "#ae81ff", "func": "#a6e22e", "builtin": "#66d9ef",
-                     "comment": "#8f8a73", "type": "#e6c36a", "variable": "#ff7a85", "self": "#fd971f"],
         "ブラック": ["bg": "#000000", "fg": "#d4d4d4", "keyword": "#c586c0", "string": "#ce9178",
                   "number": "#b5cea8", "func": "#4fc1ff", "builtin": "#4ec9b0",
                   "comment": "#6a9955", "type": "#dcdcaa", "variable": "#f47a7a", "self": "#f44747"]
@@ -41,7 +38,7 @@ enum Theme {
     static func title(_ name: String) -> String {
         switch name {
         case "ライト": return L("ライト", "Light")
-        case "Monokai風": return L("Monokai風", "Monokai style")
+        case "ダーク": return L("ダーク", "Dark")
         case "ブラック": return L("ブラック", "Black")
         default: return name
         }
@@ -70,7 +67,7 @@ enum Theme {
 
 struct AppSettings: Codable, Equatable {
     var language = "system"     // "system" / "ja" / "en"
-    var theme = "One Dark Pro Flat"
+    var theme = "ダーク"
     var colors: [String: String] = [:]
     var size = 16
     var autofile = false
@@ -114,6 +111,13 @@ struct AppSettings: Codable, Equatable {
         language = (try? c.decode(String.self, forKey: .language)) ?? language
         theme = (try? c.decode(String.self, forKey: .theme)) ?? theme
         colors = (try? c.decode([String: String].self, forKey: .colors)) ?? colors
+        // 前の版のテーマ名を引き継ぐ(Monokai風はなくなったので、ダークにして色も初期化する)
+        if theme == "One Dark Pro Flat" {
+            theme = "ダーク"
+        } else if theme == "Monokai風" {
+            theme = "ダーク"
+            colors = [:]
+        }
         size = (try? c.decode(Int.self, forKey: .size)) ?? size
         autofile = (try? c.decode(Bool.self, forKey: .autofile)) ?? autofile
         saveOnRun = (try? c.decode(Bool.self, forKey: .saveOnRun)) ?? saveOnRun
@@ -146,7 +150,7 @@ struct AppSettings: Codable, Equatable {
     }
 
     func hex(_ key: String) -> String {
-        colors[key] ?? Theme.all[theme]?[key] ?? Theme.all["One Dark Pro Flat"]?[key] ?? "#808080"
+        colors[key] ?? Theme.all[theme]?[key] ?? Theme.all["ダーク"]?[key] ?? "#808080"
     }
 
     func uiColor(_ key: String) -> UIColor { UIColor(hexString: hex(key)) }
@@ -242,10 +246,48 @@ final class AppModel: ObservableObject {
     @Published var textVersion = 0   // 外から内容を変えたときに増やす
     @Published var settings = AppSettings() {
         didSet {
+            let before = Lang.code
             Lang.code = Lang.resolve(settings.language)
+            // 言葉が変わったら、画面を作り直すための合図を出す(新しい言葉になってから出す)
+            if before != Lang.code { langRevision += 1 }
             runner.settings = settings
+            hintInstance?.settings = hintSettings()
             saveSettings()
         }
+    }
+
+    @Published var langRevision = 0
+
+    // 端末の言葉が変わったときのために、選び直す
+    func updateLanguage() {
+        let before = Lang.code
+        Lang.code = Lang.resolve(settings.language)
+        if before != Lang.code { langRevision += 1 }
+    }
+
+    // ヒント専用の実行部分。エディタの実行とは別で、設定を開いている間だけ作る
+    private var hintInstance: Runner?
+
+    var hintRunner: Runner {
+        if let existing = hintInstance { return existing }
+        let made = Runner()
+        made.settings = hintSettings()
+        hintInstance = made
+        return made
+    }
+
+    private func hintSettings() -> AppSettings {
+        var copy = settings
+        copy.clearOnRun = true      // 実行のたびに、前の結果を消す
+        copy.startMessage = false
+        copy.endTime = false
+        copy.keepScreen = true
+        return copy
+    }
+
+    func releaseHint() {
+        hintInstance?.shutdown()
+        hintInstance = nil
     }
 
     // 初めて開いたときは、操作説明を出す
@@ -305,11 +347,12 @@ final class AppModel: ObservableObject {
     func removeFolder(_ key: String) { files.removeFolder(key) }
     func measureFolder(_ key: String) async -> FolderInfo { await files.measureFolder(key) }
 
-    // ヒントの例を、タブを作らずにそのまま実行する
+    // ヒントの例を、ヒント専用の実行部分で動かす(エディタの実行や出力には触らない)
     func runExample(_ code: String) {
-        guard runner.ready, !runner.running else { return }
-        runner.onFiles = nil
-        runner.run(code, name: "example.py", project: nil)
+        let hint = hintRunner
+        guard hint.ready, !hint.running else { return }
+        hint.onFiles = nil
+        hint.run(code, name: "example.py", project: nil)
     }
 
     func chooseFolder() {

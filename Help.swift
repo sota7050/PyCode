@@ -92,6 +92,7 @@ struct GuideView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
             .indexViewStyle(.page(backgroundDisplayMode: .always))
+            .id(model.langRevision)
 
             HStack {
                 Button(L("戻る", "Back")) { withAnimation { page -= 1 } }
@@ -205,11 +206,12 @@ struct HintView: View {
     var body: some View {
         List(HintTopic.all) { topic in
             NavigationLink {
-                HintTopicView(model: model, runner: model.runner, topicID: topic.id, close: close)
+                HintTopicView(model: model, runner: model.hintRunner, topicID: topic.id, close: close)
             } label: {
                 Label(topic.title, systemImage: topic.icon)
             }
         }
+        .id(model.langRevision)
         .navigationTitle(L("ヒント", "Hints"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -217,27 +219,42 @@ struct HintView: View {
 
 struct HintTopicView: View {
     @ObservedObject var model: AppModel
-    @ObservedObject var runner: Runner
+    @ObservedObject var runner: Runner      // ヒント専用の実行部分(エディタの実行とは別)
     let topicID: String
     let close: () -> Void
     @State private var copied = -1
-    @State private var ran = -1       // 今ここで実行した例の番号
+    @State private var ran = -1             // 今ここで実行した例の番号
+    @State private var width: CGFloat = 360
+
+    // 画面を出す場所の大きさ
+    private var box: CGSize {
+        let w = max(min(width - 32, 560), 200)
+        return CGSize(width: w, height: w * 0.75)
+    }
 
     var body: some View {
         let topic = HintTopic.all.first { $0.id == topicID }
         let parts = topic?.parts ?? []
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                ForEach(parts.indices, id: \.self) { i in
-                    partView(parts[i], number: i)
+        let busy = runner.running && runner.hasScreen
+        GeometryReader { outer in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    ForEach(parts.indices, id: \.self) { i in
+                        partView(parts[i], number: i)
+                    }
                 }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+                .id(model.langRevision)
             }
-            .frame(maxWidth: 720, alignment: .leading)
-            .padding(16)
-            .frame(maxWidth: .infinity)
+            .scrollDisabled(busy)     // ゲーム画面をなぞる間は、ページが動かないようにする
+            .onAppear { width = outer.size.width }
+            .onChange(of: outer.size.width) { width = $0 }
         }
         .navigationTitle(topic?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { if runner.running { runner.stop() } }
     }
 
     private func partView(_ part: HintPart, number: Int) -> some View {
@@ -258,65 +275,83 @@ struct HintTopicView: View {
                 .background(Color.secondary.opacity(0.12))
                 .cornerRadius(8)
                 ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    Button {
-                        UIPasteboard.general.string = code
-                        copied = number
-                    } label: {
-                        Label(copied == number ? L("コピーしました", "Copied") : L("コピー", "Copy"),
-                              systemImage: "doc.on.doc")
-                    }
-                    if part.canTry {
-                        if ran == number && runner.running {
-                            Button { runner.stop() } label: {
-                                Label(L("停止", "Stop"), systemImage: "stop.fill")
-                            }
-                        } else {
-                            Button { runHere(code, number: number) } label: {
-                                Label(L("ここで実行", "Run here"), systemImage: "play.fill")
-                            }
-                            .disabled(!runner.ready || runner.running)
-                        }
+                    HStack(spacing: 12) {
                         Button {
-                            model.addExample(code)
-                            close()
+                            UIPasteboard.general.string = code
+                            copied = number
                         } label: {
-                            Label(L("新しいタブに入れる", "Open in new tab"), systemImage: "plus.square.on.square")
+                            Label(copied == number ? L("コピーしました", "Copied") : L("コピー", "Copy"),
+                                  systemImage: "doc.on.doc")
+                        }
+                        if part.canTry {
+                            if ran == number && runner.running {
+                                Button { runner.stop() } label: {
+                                    Label(L("停止", "Stop"), systemImage: "stop.fill")
+                                }
+                            } else {
+                                Button { runHere(code, number: number) } label: {
+                                    Label(L("ここで実行", "Run here"), systemImage: "play.fill")
+                                }
+                                .disabled(!runner.ready || runner.running)
+                            }
+                            if !runner.ready {
+                                Text(runner.failed ? L("読み込めませんでした", "Failed to load") : L("準備中…", "Preparing..."))
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                            Button {
+                                model.addExample(code)
+                                close()
+                            } label: {
+                                Label(L("新しいタブに入れる", "Open in new tab"), systemImage: "plus.square.on.square")
+                            }
                         }
                     }
-                }
                 }
                 .buttonStyle(.bordered)
                 .font(.subheadline)
                 if part.canTry && ran == number {
-                    outputBox(code)
+                    resultView
                 }
             }
         }
     }
 
-    // pygameの画面を出す例は、設定を閉じてメインの画面で動かす。文字だけの例は、ここに結果を出す
     private func runHere(_ code: String, number: Int) {
         ran = number
+        runner.setLayout(panel: box, app: box)
         model.runExample(code)
-        if code.contains("display.set_mode") { close() }
     }
 
-    private func outputBox(_ code: String) -> some View {
-        let screen = code.contains("display.set_mode")
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(L("結果", "Output")).font(.caption).foregroundColor(.secondary)
-            if screen {
-                Text(L("画面は、設定を閉じたあとのメインの画面に出ます。", "The screen appears on the main screen after Settings closes."))
-                    .font(.footnote)
+    // この例の結果(画面・文字・グラフ)。エディタの実行結果とは別で、実行のたびに消える
+    private var resultView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // 画面がないときは、高さ0にして隠す(中のWeb画面は同じ大きさのまま動かす)
+            RunnerView(runner: runner, generation: runner.generation)
+                .frame(width: box.width, height: box.height)
+                .frame(height: runner.hasScreen ? box.height : 0, alignment: .top)
+                .clipped()
+                .cornerRadius(runner.hasScreen ? 8 : 0)
+            if runner.running && runner.hasScreen {
+                Text(L("実行中は、画面をなぞってもページは動きません。「停止」で止めると、動かせます。",
+                       "While running, dragging on the screen does not scroll the page. Stop it to scroll."))
+                    .font(.footnote).foregroundColor(.secondary)
             }
-            Text(String(runner.output.suffix(2500)).isEmpty ? L("(まだ何も出ていません)", "(nothing yet)") : String(runner.output.suffix(2500)))
+            Text(L("結果", "Output")).font(.caption).foregroundColor(.secondary)
+            let text = String(runner.output.suffix(2500))
+            Text(text.isEmpty ? L("(まだ何も出ていません)", "(nothing yet)") : text)
                 .font(.system(size: 12, design: .monospaced))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
                 .background(Color.black.opacity(0.85))
                 .foregroundColor(.white)
                 .cornerRadius(8)
+            ForEach(runner.plots) { plot in
+                Image(uiImage: plot.image)
+                    .resizable()
+                    .scaledToFit()
+                    .background(Color.white)
+                    .frame(maxWidth: 560)
+            }
         }
     }
 }

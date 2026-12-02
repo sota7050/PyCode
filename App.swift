@@ -35,7 +35,7 @@ struct ContentView: View {
         .foregroundColor(settings.color("fg"))
         .tint(settings.color("func"))
         .preferredColorScheme(settings.isDark ? .dark : .light)
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: { model.releaseHint() }) {
             SettingsView(model: model)
                 .preferredColorScheme(model.settings.isDark ? .dark : .light)
         }
@@ -51,7 +51,7 @@ struct ContentView: View {
         }
         .onAppear { model.refresh() }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { model.refresh() } else { model.persist() }
+            if phase == .active { model.updateLanguage(); model.refresh() } else { model.persist() }
         }
     }
 
@@ -398,6 +398,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .id(model.langRevision)
             .navigationTitle(L("設定", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -59,6 +59,18 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         load()
     }
 
+    // 使い終わったとき(ヒント専用の実行部分など)に、Web画面を片づける
+    func shutdown() {
+        haptics.stop()
+        stopMotion()
+        outputTask?.cancel()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "runner")
+        webView.uiDelegate = nil
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+    }
+
     // 読み込みに失敗したときに、もう一度やり直す
     func reload() {
         failed = false
