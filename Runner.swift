@@ -59,6 +59,13 @@ final class Runner: NSObject, ObservableObject, WKScriptMessageHandler, WKUIDele
         load()
     }
 
+    // 読み込みに失敗したときに、もう一度やり直す
+    func reload() {
+        failed = false
+        ready = false
+        load()
+    }
+
     private func load() {
         webView.load(URLRequest(url: URL(string: "app://local/runner.html")!))
     }

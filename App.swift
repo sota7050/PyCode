@@ -271,6 +271,13 @@ struct ContentView: View {
     private var console: some View {
         VStack(spacing: 0) {
             model.settings.color("fg").opacity(0.18).frame(height: 1)
+            if runner.failed {
+                Button { runner.reload() } label: {
+                    Label(L("もう一度読み込む", "Try loading again"), systemImage: "arrow.clockwise")
+                        .font(.subheadline)
+                        .padding(.vertical, 6)
+                }
+            }
             if !runner.plots.isEmpty {
                 Button { runner.showPlots = true } label: {
                     Label(L("グラフを見る(\(runner.plots.count)枚)", "Show charts (\(runner.plots.count))"),
@@ -408,6 +415,11 @@ struct SettingsView: View {
                 GuideView(model: model, onDone: nil)
             } label: {
                 Label(L("操作説明", "How to use"), systemImage: "book")
+            }
+            NavigationLink {
+                FolderManagerView(model: model)
+            } label: {
+                Label(L("作業フォルダーの管理", "Manage work folders"), systemImage: "folder.badge.gearshape")
             }
             NavigationLink {
                 HintView(model: model, close: { dismiss() })

@@ -261,9 +261,159 @@ def _install(pygame):
         return original((w, h), flags, *args, **kwargs)
 
     _make_freetype(pygame)
+    _install_touch(pygame)
     pygame.display.set_mode = set_mode
     pygame.time.Clock = _Clock
     pygame._editor_ready = True
+
+_touch = {"on": False, "seen": False, "synth": False, "t0": 0.0, "buf": [], "pos": (0, 0),
+          "pressed": False, "over": False, "rel": (0, 0)}
+
+def _touch_reset():
+    _touch.update(on=False, seen=False, synth=False, t0=0.0, buf=[], pos=(0, 0),
+                  pressed=False, over=False, rel=(0, 0))
+    pygame = sys.modules.get("pygame")
+    clear = getattr(getattr(getattr(pygame, "time", None), "set_timer", None), "clear", None)
+    if clear:
+        clear()
+
+def _install_touch(pygame):
+    # 指で画面をなぞったとき、マウスの操作として届かない端末があるので、
+    # 届かなかったときだけ、こちらでマウスの出来事を作って補う
+    import js
+    MOUSE = (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION)
+    real_get, real_poll, real_pump = pygame.event.get, pygame.event.poll, pygame.event.pump
+    real_pos, real_pressed, real_rel = pygame.mouse.get_pos, pygame.mouse.get_pressed, pygame.mouse.get_rel
+    waiting = []
+
+    def make(kind, x, y):
+        old = _touch["pos"]
+        _touch["pos"] = (x, y)
+        if kind == "down":
+            _touch["pressed"] = True
+            _touch["rel"] = (0, 0)
+            return pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(x, y), button=1, touch=True)
+        if kind == "up":
+            _touch["pressed"] = False
+            return pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(x, y), button=1, touch=True)
+        rel = (x - old[0], y - old[1])
+        _touch["rel"] = (_touch["rel"][0] + rel[0], _touch["rel"][1] + rel[1])
+        return pygame.event.Event(pygame.MOUSEMOTION, pos=(x, y), rel=rel, buttons=(1, 0, 0), touch=True)
+
+    # pygame.time.set_timer は、この環境では使えないので、同じ動きをするものを作る
+    timers = {}
+
+    def set_timer(event, millis, loops=0):
+        key = event.type if hasattr(event, "type") else int(event)
+        if millis <= 0:
+            timers.pop(key, None)
+        else:
+            timers[key] = [event, millis / 1000, time.perf_counter() + millis / 1000, loops]
+
+    def due():
+        made = []
+        now = time.perf_counter()
+        for key, item in list(timers.items()):
+            event, step, when, loops = item
+            if now >= when:
+                made.append(event if hasattr(event, "type") else pygame.event.Event(key))
+                item[2] = when + step if now - when < step * 5 else now + step
+                if loops:
+                    item[3] -= 1
+                    if item[3] == 0:
+                        timers.pop(key, None)
+        return made
+
+    def pull(seen_real):
+        t = _touch
+        if t["on"] and not t["synth"] and seen_real:
+            t["seen"] = True
+        made = due()
+        try:
+            raw = js.window.takeTouch()
+            items = json.loads(str(raw)) if raw else []
+        except Exception:
+            items = []
+        for kind, x, y in items:
+            if kind == "down":
+                t.update(on=True, seen=False, synth=False, t0=time.perf_counter(), buf=[(kind, x, y)])
+            elif not t["on"]:
+                continue
+            elif t["synth"]:
+                made.append(make(kind, x, y))
+            elif kind == "up":
+                if not t["seen"]:
+                    t["over"] = True
+                    made += [make(*step) for step in t["buf"] + [(kind, x, y)]]
+                t["buf"] = []
+            else:
+                if len(t["buf"]) < 300:
+                    t["buf"].append((kind, x, y))
+            if kind == "up":
+                t["on"] = False
+                t["synth"] = False
+        if t["on"] and not t["synth"] and not t["seen"] and t["buf"] and time.perf_counter() - t["t0"] > 0.12:
+            t["synth"] = t["over"] = True
+            made += [make(*step) for step in t["buf"]]
+            t["buf"] = []
+        return made
+
+    def wanted(event, include, exclude):
+        def match(spec):
+            if spec is None:
+                return False
+            specs = spec if isinstance(spec, (list, tuple, set)) else [spec]
+            return event.type in specs
+        if exclude is not None and match(exclude):
+            return False
+        return include is None or match(include)
+
+    def get(eventtype=None, pump=True, exclude=None):
+        events = list(real_get(eventtype, pump, exclude) if exclude is not None else real_get(eventtype, pump))
+        real = any(e.type in MOUSE for e in events)
+        if real:
+            _touch["over"] = False
+        made = waiting[:]
+        waiting.clear()
+        made += pull(real)
+        return events + [e for e in made if wanted(e, eventtype, exclude)]
+
+    def poll():
+        if waiting:
+            return waiting.pop(0)
+        event = real_poll()
+        if event.type in MOUSE:
+            _touch["over"] = False
+        made = pull(event.type in MOUSE)
+        if event.type == pygame.NOEVENT and made:
+            waiting.extend(made[1:])
+            return made[0]
+        waiting.extend(made)
+        return event
+
+    def pump():
+        real_pump()
+        waiting.extend(pull(False))
+
+    def get_pos():
+        return _touch["pos"] if _touch["over"] else real_pos()
+
+    def get_pressed(num_buttons=3, *args, **kwargs):
+        if _touch["over"]:
+            return (_touch["pressed"], False, False)[:num_buttons] if num_buttons == 3 else \
+                (_touch["pressed"], False, False, False, False)[:num_buttons]
+        return real_pressed(num_buttons, *args, **kwargs)
+
+    def get_rel():
+        if _touch["over"]:
+            rel, _touch["rel"] = _touch["rel"], (0, 0)
+            return rel
+        return real_rel()
+
+    pygame.event.get, pygame.event.poll, pygame.event.pump = get, poll, pump
+    set_timer.clear = timers.clear
+    pygame.time.set_timer = set_timer
+    pygame.mouse.get_pos, pygame.mouse.get_pressed, pygame.mouse.get_rel = get_pos, get_pressed, get_rel
 
 def _make_haptics():
     # 自分で作ったバイブ用のモジュール(import haptics で使う)
@@ -705,6 +855,7 @@ async def run_user(source, filename="main.py", has_folder=False, options="{}"):
         word = T("停止しました", "Stopped") if stopped else T("終了しました", "Finished")
         print("--- " + word + spent + " ---")
     sys.modules["motion"]._reset()
+    _touch_reset()
     _next = _last = 0.0
     _ticked = False
     try:
@@ -1040,7 +1191,45 @@ async function start() {
         send("done");
       }
     };
-    $("canvas").addEventListener("pointerdown", () => $("canvas").focus());
+    const gesture = { list: [], id: null, at: 0 };
+    const canvasPoint = e => {
+      const box = $("canvas").getBoundingClientRect();
+      const w = $("canvas").width || box.width, h = $("canvas").height || box.height;
+      return [Math.round((e.clientX - box.left) * w / Math.max(box.width, 1)),
+              Math.round((e.clientY - box.top) * h / Math.max(box.height, 1))];
+    };
+    const addTouch = (kind, e) => {
+      const [x, y] = canvasPoint(e);
+      const last = gesture.list[gesture.list.length - 1];
+      if (kind === "move" && last && last[0] === "move") gesture.list.pop();   // 溜まりすぎないようにまとめる
+      if (gesture.list.length < 400) gesture.list.push([kind, x, y]);
+    };
+    window.takeTouch = () => {
+      if (!gesture.list.length) return "";
+      const text = JSON.stringify(gesture.list);
+      gesture.list = [];
+      return text;
+    };
+    $("canvas").addEventListener("pointerdown", e => {
+      $("canvas").focus();
+      if (e.pointerType === "mouse") return;
+      // 前の指の「離した」が届かなかったときは、2秒後にやり直せるようにする
+      if (gesture.id !== null && performance.now() - gesture.at < 2000) return;
+      gesture.id = e.pointerId;
+      gesture.at = performance.now();
+      gesture.list = [];
+      addTouch("down", e);
+    });
+    $("canvas").addEventListener("pointermove", e => {
+      if (e.pointerId === gesture.id) { gesture.at = performance.now(); addTouch("move", e); }
+    });
+    const endTouch = e => {
+      if (e.pointerId !== gesture.id) return;
+      addTouch("up", e);
+      gesture.id = null;
+    };
+    $("canvas").addEventListener("pointerup", endTouch);
+    $("canvas").addEventListener("pointercancel", endTouch);
     flush();
     send("ready");
   } catch (e) {
@@ -1049,6 +1238,8 @@ async function start() {
     send("failed");
   }
 }
+window.addEventListener("error", e => { try { if (String(e.message).includes("ResizeObserver")) return; log(String(e.message || e)); flush(); } catch (_) {} });
+window.addEventListener("unhandledrejection", e => { try { log(String(e.reason || e)); flush(); } catch (_) {} });
 send("loaded");
 start();
 </script>

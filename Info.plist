@@ -6,12 +6,20 @@
   <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
   <key>CFBundleExecutable</key><string>PyEditor</string>
   <key>CFBundleIdentifier</key><string>com.example.pyeditor</string>
-  <key>CFBundleName</key><string>PyEditor</string>
-  <key>CFBundleDisplayName</key><string>Pygameエディタ</string>
+  <key>CFBundleName</key><string>PyCode</string>
+  <key>CFBundleDisplayName</key><string>PyCode</string>
+  <key>CFBundleIcons</key>
+  <dict><key>CFBundlePrimaryIcon</key><dict>
+    <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array>
+  </dict></dict>
+  <key>CFBundleIcons~ipad</key>
+  <dict><key>CFBundlePrimaryIcon</key><dict>
+    <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array>
+  </dict></dict>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleShortVersionString</key><string>3.0</string>
-  <key>CFBundleVersion</key><string>8</string>
+  <key>CFBundleShortVersionString</key><string>3.1</string>
+  <key>CFBundleVersion</key><string>9</string>
   <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>MinimumOSVersion</key><string>16.4</string>

@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -22,6 +23,17 @@ struct OpenedFile {
     let id: String
     let name: String
     let text: String
+}
+
+
+// 設定の画面に出す、作業フォルダーの情報
+struct FolderInfo: Identifiable {
+    let id: String            // 覚えている場所(パス)
+    var name: String { (id as NSString).lastPathComponent }
+    var bytes = 0
+    var items = 0
+    var missing = false       // 見つからない(消された・動かされた)
+    var loading = true
 }
 
 // 元のファイルを直接読み書きする
@@ -85,6 +97,60 @@ final class FileStore: NSObject, UIDocumentPickerDelegate {
         all[url.resolvingSymlinksInPath().path] = data
         folderBookmarks = all
         return url.lastPathComponent
+    }
+
+    // 覚えている作業フォルダーの一覧
+    func folderKeys() -> [String] {
+        folderBookmarks.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func removeFolder(_ key: String) {
+        var all = folderBookmarks
+        all[key] = nil
+        folderBookmarks = all
+    }
+
+    // 中身の大きさを調べる(大きいフォルダーでも画面が止まらないように、別の場所で数える)
+    func measureFolder(_ key: String) async -> FolderInfo {
+        var info = FolderInfo(id: key)
+        info.loading = false
+        guard let data = folderBookmarks[key] else { info.missing = true; return info }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale) else {
+            info.missing = true
+            return info
+        }
+        let result = await Task.detached(priority: .utility) { FileStore.measure(url) }.value
+        info.bytes = result.bytes
+        info.items = result.items
+        info.missing = result.missing
+        return info
+    }
+
+    nonisolated private static func measure(_ url: URL) -> (bytes: Int, items: Int, missing: Bool) {
+        let allowed = url.startAccessingSecurityScopedResource()
+        defer { if allowed { url.stopAccessingSecurityScopedResource() } }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue else {
+            return (0, 0, true)
+        }
+        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
+                                                          options: [.skipsHiddenFiles]) else { return (0, 0, true) }
+        var bytes = 0
+        var items = 0
+        for case let item as URL in walker {
+            if item.lastPathComponent == "__pycache__" {
+                walker.skipDescendants()
+                continue
+            }
+            items += 1
+            if let values = try? item.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
+                bytes += values.fileSize ?? 0
+            }
+            if items >= 50_000 { break }   // 多すぎるときは、途中までで打ち切る
+        }
+        return (bytes, items, false)
     }
 
     private var folderBookmarks: [String: Data] {
@@ -295,5 +361,99 @@ final class FileStore: NSObject, UIDocumentPickerDelegate {
             bookmarks = all
         }
         return url
+    }
+}
+
+
+// MARK: - 作業フォルダーの管理(設定の画面)
+
+struct FolderManagerView: View {
+    @ObservedObject var model: AppModel
+    @State private var folders: [FolderInfo] = []
+    @State private var asking: String?
+
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    private func reload() {
+        let keys = model.folderKeys()
+        folders = keys.map { FolderInfo(id: $0) }
+        for key in keys {
+            Task {
+                let info = await model.measureFolder(key)
+                if let i = folders.firstIndex(where: { $0.id == key }) { folders[i] = info }
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section(footer: Text(L("ここに入っているフォルダーの中の .py ファイルを実行すると、同じフォルダーの画像・音・データなどを使えます。1回の実行で読み込めるのは、500個・合計30MBまでです。「削除」は、このアプリが覚えているだけで、フォルダー自体は消えません。",
+                                   "When you run a .py file inside one of these folders, the program can use the images, sounds and data next to it. One run can load up to 500 items and 30 MB in total. Removing only makes the app forget the folder; the folder itself is not deleted."))) {
+                if folders.isEmpty {
+                    Text(L("登録されている作業フォルダーはありません。", "No work folders yet.")).foregroundColor(.secondary)
+                }
+                ForEach(folders) { folder in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(folder.name, systemImage: "folder").font(.headline)
+                        Text(folder.id).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                        if folder.loading {
+                            Text(L("大きさを調べています…", "Measuring...")).font(.subheadline)
+                        } else if folder.missing {
+                            Text(L("見つかりません。消されたか、動かされたようです。", "Not found. It may have been deleted or moved."))
+                                .font(.subheadline).foregroundColor(.red)
+                        } else {
+                            Text(L("容量 \(size(folder.bytes))・\(folder.items)個", "Size \(size(folder.bytes)) · \(folder.items) items"))
+                                .font(.subheadline)
+                            if folder.bytes > 30_000_000 || folder.items > 500 {
+                                Text(L("大きすぎて、実行のときに読み込めません。必要なファイルだけのフォルダーを選んでください。",
+                                       "Too large to load when running. Choose a folder with only the files you need."))
+                                    .font(.footnote).foregroundColor(.orange)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .swipeActions {
+                        Button(role: .destructive) { asking = folder.id } label: { Text(L("削除", "Remove")) }
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) { asking = folder.id } label: {
+                            Label(L("登録から外す", "Remove from list"), systemImage: "trash")
+                        }
+                    }
+                }
+                if folders.contains(where: { !$0.loading && !$0.missing }) {
+                    HStack {
+                        Text(L("合計", "Total"))
+                        Spacer()
+                        Text(size(folders.reduce(0) { $0 + $1.bytes }))
+                    }
+                }
+            }
+            Section {
+                Button {
+                    model.chooseFolder()
+                } label: {
+                    Label(L("作業フォルダーを追加", "Add a work folder"), systemImage: "folder.badge.plus")
+                }
+                Button { reload() } label: {
+                    Label(L("容量をもう一度調べる", "Measure again"), systemImage: "arrow.clockwise")
+                }
+            }
+        }
+        .navigationTitle(L("作業フォルダー", "Work folders"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { reload() }
+        .alert(L("登録から外しますか？", "Remove from the list?"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
+            Button(L("外す", "Remove"), role: .destructive) {
+                if let key = asking { model.removeFolder(key) }
+                asking = nil
+                reload()
+            }
+            Button(L("キャンセル", "Cancel"), role: .cancel) { asking = nil }
+        } message: {
+            Text(L("フォルダー自体は消えません。", "The folder itself is not deleted."))
+        }
     }
 }

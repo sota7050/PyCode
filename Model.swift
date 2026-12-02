@@ -301,6 +301,17 @@ final class AppModel: ObservableObject {
         Lang.code = Lang.resolve(settings.language)
     }
 
+    func folderKeys() -> [String] { files.folderKeys() }
+    func removeFolder(_ key: String) { files.removeFolder(key) }
+    func measureFolder(_ key: String) async -> FolderInfo { await files.measureFolder(key) }
+
+    // ヒントの例を、タブを作らずにそのまま実行する
+    func runExample(_ code: String) {
+        guard runner.ready, !runner.running else { return }
+        runner.onFiles = nil
+        runner.run(code, name: "example.py", project: nil)
+    }
+
     func chooseFolder() {
         Task {
             do {
